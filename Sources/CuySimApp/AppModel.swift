@@ -1,0 +1,399 @@
+import AppKit
+import CuySimCore
+import SwiftUI
+
+enum PanelTab: Hashable { case capture, compare, measure, location, app }
+enum CompareMode: Hashable { case overlay, split, difference }
+enum LocationMode: Hashable { case point, route }
+
+@MainActor
+@Observable
+final class AppModel {
+    // Simulador
+    var devices: [Device] = []
+    var selectedID: String? { didSet { if oldValue != selectedID { deviceChanged() } } }
+    private(set) var live: CGImage?
+    /// Forma de la pantalla: sus esquinas y su muesca son transparentes.
+    private(set) var screenShape: CGImage?
+    /// Aparte de `live`, para que los paneles no se redibujen con cada fotograma.
+    private(set) var hasScreen = false
+    var liveError: String?
+    var loaded = false
+    var booting = false
+    var error: String?
+    var tab = PanelTab.capture
+
+    // Captura
+    var framed = true
+    var background = FrameBackground.gradient
+    var cleanStatusBar = false
+    var lastFile: URL?
+    var isCapturing = false
+    var isRecording = false
+    var isSavingVideo = false
+    var recordingStart = Date()
+    private var recorder: Recorder?
+    var showsTouches = UserDefaults.standard.object(forKey: "touches") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(showsTouches, forKey: "touches") }
+    }
+    private var touchMonitor: TouchMonitor?
+
+    // Comparar
+    var design: CGImage?
+    var designName = ""
+    var compareMode = CompareMode.overlay
+    var opacity = 0.5
+    var split = 0.5
+    var ignoreStatusBar = true
+    var comparison: Comparison?
+    var compareError: String?
+
+    // Medir
+    var showsRulers = true
+    var showsGrid = false
+    var gridSize = 8
+    var measurement: CuySimCore.Measurement?
+    var colors: [PixelColor] = []
+    /// Píxeles por punto.
+    private(set) var screenScale: CGFloat = 3
+
+    // Ubicación
+    var locationMode = LocationMode.point
+    var point: Coordinate?
+    var route: [Coordinate] = []
+    var speed = 1.4
+    var routeRunning = false
+    var stick = CGSize.zero
+    private var stickTask: Task<Void, Never>?
+
+    // App
+    var apps: [SimApp] = []
+    var targetID: String?
+    var notice: String?
+    var pushTitle = ""
+    var pushBody = L("Hola desde CuySim", "Hello from CuySim")
+    var pushUsesJSON = false
+    var pushJSON = ""
+    var link = ""
+    var recentLinks = UserDefaults.standard.stringArray(forKey: "links") ?? []
+    var permission = Permission.location
+    var textSize = TextSize.large
+    var highContrast = false
+
+    var selected: Device? { devices.first { $0.udid == selectedID } }
+
+    // MARK: - Vista en vivo
+
+    func runLoop() async {
+        async let listing: Void = listLoop()
+        async let comparing: Void = compareLoop()
+        await LiveFeed().run(
+            device: { self.selected?.isBooted == true ? self.selectedID : nil },
+            // La ventana suele estar a la vista mientras se usa el Simulador: lo que cuenta es
+            // si se ve, no si la app está activa.
+            pace: { NSApp.occlusionState.contains(.visible) ? .visible : .hidden },
+            onFrame: { id, image in self.show(image, from: id) },
+            onError: { _, error in
+                self.clearScreen()
+                self.liveError = error.localizedDescription
+            })
+        _ = await (listing, comparing)
+    }
+
+    private func listLoop() async {
+        while !Task.isCancelled {
+            await refreshDevices()
+            // Si falla la imagen, quizá se apagó: el listado lo confirma antes.
+            try? await Task.sleep(for: .seconds(liveError == nil ? 3 : 1))
+        }
+    }
+
+    private func show(_ image: CGImage, from id: String) {
+        let resized = live.map { $0.width != image.width || $0.height != image.height } ?? true
+        live = image
+        if !hasScreen { hasScreen = true }
+        if liveError != nil { liveError = nil }
+        if resized {
+            screenShape = nil
+            measurement = nil
+            // Mientras se consulta la ficha del modelo: los iPhone con pantalla de más de 1000 px son 3x.
+            let tall = Double(max(image.width, image.height)) / Double(min(image.width, image.height)) > 1.7
+            screenScale = tall && min(image.width, image.height) > 1000 ? 3 : 2
+            let device = selected
+            Task {
+                if let device, let scale = try? await Simctl.screenScale(device), selectedID == id { screenScale = scale }
+            }
+            Task {
+                if let shot = try? await Simctl.screenshot(id), selectedID == id { screenShape = shot }
+            }
+        }
+    }
+
+    private func clearScreen() {
+        live = nil
+        screenShape = nil
+        hasScreen = false
+    }
+
+    private func refreshDevices() async {
+        do {
+            let current = try await Simctl.devices()
+            if current != devices { devices = current }
+            if selected?.isBooted != true {
+                if hasScreen { clearScreen() }
+                // Los encendidos van primero. Si elegiste uno apagado, se respeta para poder encenderlo.
+                if selected == nil {
+                    let last = UserDefaults.standard.string(forKey: "device")
+                    selectedID = (devices.first { $0.udid == last } ?? devices.first)?.udid
+                }
+            }
+        } catch { report(error) }
+        if !loaded { loaded = true }
+    }
+
+    private func deviceChanged() {
+        if let selectedID { UserDefaults.standard.set(selectedID, forKey: "device") }
+        clearScreen()
+        liveError = nil
+        comparison = nil
+        measurement = nil
+        cleanStatusBar = false
+        apps = []
+        targetID = nil
+        routeRunning = false
+        moveStick(.zero)
+        // Otra sesión, o esta app antes de cerrarse, pudo dejar la barra modificada.
+        guard let id = selectedID, selected?.isBooted == true else { return }
+        Task {
+            if let active = try? await Simctl.hasStatusBarOverride(id), selectedID == id { cleanStatusBar = active }
+        }
+    }
+
+    func boot() {
+        guard let id = selectedID else { return }
+        booting = true
+        Task {
+            do { try await Simctl.boot(id) } catch { report(error) }
+            await refreshDevices()
+            booting = false
+        }
+    }
+
+    func report(_ error: Error) { self.error = error.localizedDescription }
+
+    func perform(_ action: @escaping (String) async throws -> Void) {
+        guard let id = selectedID else { return }
+        Task { do { try await action(id) } catch { report(error) } }
+    }
+
+    // MARK: - Captura
+
+    func setCleanStatusBar(_ enabled: Bool) {
+        cleanStatusBar = enabled
+        perform { try await Simctl.setCleanStatusBar($0, enabled) }
+    }
+
+    func setAppearance(dark: Bool) { perform { try await Simctl.setAppearance($0, dark: dark) } }
+
+    private func newFile(_ ext: String) throws -> URL {
+        let folder = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("CuySim")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH.mm.ss.SSS"
+        return folder.appendingPathComponent("CuySim \(formatter.string(from: Date())).\(ext)")
+    }
+
+    func capture() {
+        guard !isCapturing else { return }
+        let frame = framed, background = background
+        isCapturing = true
+        perform { id in
+            defer { self.isCapturing = false }
+            let shot = try await Simctl.screenshot(id)
+            let data = try await Task.detached {
+                try ImageFile.png(frame ? Frame.render(shot, background: background) : shot)
+            }.value
+            let url = try self.newFile("png")
+            try data.write(to: url)
+            self.lastFile = url
+        }
+    }
+
+    func toggleRecording() {
+        if isRecording {
+            guard let recorder else { return }
+            isRecording = false
+            isSavingVideo = true
+            Task {
+                let monitor = touchMonitor
+                touchMonitor = nil
+                monitor?.stop()
+                do {
+                    try await recorder.stop()
+                    if let monitor, let start = recorder.startTime {
+                        try await TouchVideo.draw(monitor.touches.map { $0.shifted(by: -start) }, on: recorder.url,
+                                                  screenWidth: CGFloat(live?.width ?? 1206) / screenScale)
+                    }
+                } catch { report(error) }
+                if FileManager.default.fileExists(atPath: recorder.url.path) { lastFile = recorder.url }
+                self.recorder = nil
+                isSavingVideo = false
+            }
+        } else if let id = selectedID, recorder == nil {
+            do {
+                recorder = try Recorder(udid: id, url: newFile("mp4"))
+                recordingStart = Date()
+                isRecording = true
+                if showsTouches, let device = selected {
+                    let current = recorder
+                    Task {
+                        guard let window = try? await Simctl.window(device, showsBezels: TouchMonitor.showsBezels),
+                              isRecording, recorder === current else { return }
+                        touchMonitor = TouchMonitor(window: window)
+                    }
+                }
+            } catch { report(error) }
+        }
+    }
+
+    func finishBeforeQuitting() { recorder?.stopBlocking() }
+
+    func copyLast() {
+        guard let lastFile else { return }
+        NSPasteboard.general.clearContents()
+        if lastFile.pathExtension == "png", let image = NSImage(contentsOf: lastFile) {
+            NSPasteboard.general.writeObjects([image])
+        } else {
+            NSPasteboard.general.writeObjects([lastFile as NSURL])
+        }
+    }
+
+    // MARK: - Comparar
+
+    func chooseDesign() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        if panel.runModal() == .OK, let url = panel.url { loadDesign(url) }
+    }
+
+    func loadDesign(_ url: URL) {
+        do {
+            setDesign(try ImageFile.decode(Data(contentsOf: url)), name: url.lastPathComponent)
+        } catch { report(error) }
+    }
+
+    func pinCurrentScreen() {
+        perform { id in
+            self.setDesign(try await Simctl.screenshot(id), name: L("Pantalla fijada", "Pinned screen"))
+        }
+    }
+
+    private func setDesign(_ image: CGImage, name: String) {
+        design = image
+        designName = name
+        comparison = nil
+        compareError = nil
+    }
+
+    func removeDesign() {
+        design = nil
+        comparison = nil
+        compareError = nil
+    }
+
+    /// La diferencia se calcula con capturas PNG exactas, solo cuando algo ha cambiado.
+    private func compareLoop() async {
+        var last: (live: CGImage?, design: CGImage?, ignore: Bool) = (nil, nil, false)
+        while !Task.isCancelled {
+            if tab == .compare, compareMode == .difference, let id = selectedID, let live, let design,
+               live !== last.live || design !== last.design || ignoreStatusBar != last.ignore || comparison == nil && compareError == nil {
+                last = (live, design, ignoreStatusBar)
+                if let shot = try? await Simctl.screenshot(id), selectedID == id { await compare(shot, with: design) }
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    private func compare(_ live: CGImage, with design: CGImage) async {
+        // La barra de estado ocupa más en un iPhone vertical que en un iPad o en horizontal.
+        let tall = Double(live.height) / Double(live.width) > 1.7
+        let top = ignoreStatusBar ? (tall ? 0.072 : 0.03) : 0
+        let result = await Task.detached { Result { try Compare.run(live, design: design, ignoreTop: top) } }.value
+        guard self.design === design else { return }
+        switch result {
+        case .success(let value): comparison = value; compareError = nil
+        case .failure(let error): comparison = nil; compareError = error.localizedDescription
+        }
+    }
+
+    // MARK: - Medir
+
+    /// Guarda un color, el más reciente primero y sin repetir.
+    func keep(_ color: PixelColor) {
+        colors = Array(([color] + colors.filter { $0 != color }).prefix(8))
+    }
+
+    // MARK: - Ubicación
+
+    func mapTapped(_ coordinate: Coordinate) {
+        if locationMode == .point { setPoint(coordinate) } else if !routeRunning { route.append(coordinate) }
+    }
+
+    func setPoint(_ coordinate: Coordinate) {
+        point = coordinate
+        perform { id in
+            try await Simctl.setLocation(id, coordinate)
+            self.routeRunning = false
+        }
+    }
+
+    /// El joystick mueve el punto una vez por segundo mientras se mantiene desplazado.
+    func moveStick(_ value: CGSize) {
+        stick = value
+        if value == .zero {
+            stickTask?.cancel()
+            stickTask = nil
+        } else if stickTask == nil {
+            stickTask = Task {
+                while !Task.isCancelled {
+                    if let point {
+                        setPoint(point.moved(east: stick.width * speed, north: -stick.height * speed))
+                    }
+                    try? await Task.sleep(for: .seconds(1))
+                }
+            }
+        }
+    }
+
+    func startRoute() {
+        let route = route, speed = speed
+        perform { id in
+            try await Simctl.startRoute(id, route, speed: speed)
+            self.routeRunning = true
+        }
+    }
+
+    func clearLocation() {
+        moveStick(.zero)
+        perform { id in
+            try await Simctl.clearLocation(id)
+            self.routeRunning = false
+        }
+    }
+
+    func importGPX() -> Bool {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.init(filenameExtension: "gpx") ?? .xml]
+        guard panel.runModal() == .OK, let url = panel.url else { return false }
+        do {
+            route = try GPX.parse(Data(contentsOf: url))
+            locationMode = .route
+            return true
+        } catch {
+            report(error)
+            return false
+        }
+    }
+}
