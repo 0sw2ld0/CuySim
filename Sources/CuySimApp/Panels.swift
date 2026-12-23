@@ -24,8 +24,8 @@ struct CapturePanel: View {
                     Toggle(L("Mostrar los toques", "Show touches"), isOn: $model.showsTouches).disabled(model.isRecording)
                     Button(L("Recortar un video…", "Trim a Video…")) { model.chooseVideo() }.disabled(model.isRecording)
                 } header: { Text("Video") } footer: {
-                    Text(L("Marca dónde haces clic en la ventana del Simulador, en vertical.",
-                           "Marks where you click in the Simulator window, in portrait."))
+                    Text(L("Marca dónde tocas, en CuySim o en el Simulador, con el teléfono en vertical.",
+                           "Marks where you tap, in CuySim or the Simulator, with the phone in portrait."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section(L("Simulador", "Simulator")) {
@@ -39,14 +39,17 @@ struct CapturePanel: View {
                     }
                     .buttonStyle(.plain)
                     if customizesStatusBar { StatusBarFields() }
-                    LabeledContent(L("Apariencia", "Appearance")) {
-                        Button(L("Clara", "Light")) { model.setAppearance(dark: false) }
-                        Button(L("Oscura", "Dark")) { model.setAppearance(dark: true) }
+                    Picker(L("Apariencia", "Appearance"), selection: Binding(
+                        get: { model.isDark }, set: { if let dark = $0 { model.setAppearance(dark: dark) } })) {
+                        Text(L("Clara", "Light")).tag(Bool?.some(false))
+                        Text(L("Oscura", "Dark")).tag(Bool?.some(true))
                     }
+                    .pickerStyle(.segmented)
                 }
                 if let file = model.lastFile { LastCapture(file: file) }
             }
             .formStyle(.grouped)
+            .task { await model.watchAppearance() }
             .sheet(item: $model.editedVideo) { VideoEditor(url: $0.url) }
             Divider()
             HStack {
@@ -203,6 +206,12 @@ struct LocationPanel: View {
                             Marker(L("Fin", "End"), systemImage: "flag.checkered", coordinate: last.map)
                         }
                     }
+                }
+                // Con un ratón no se puede pellizcar.
+                .mapControls {
+                    MapZoomStepper()
+                    MapCompass()
+                    MapScaleView()
                 }
                 .onTapGesture { position in
                     if let c = proxy.convert(position, from: .local),

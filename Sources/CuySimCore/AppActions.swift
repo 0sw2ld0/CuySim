@@ -114,6 +114,11 @@ extension Simctl {
         try await run(["ui", udid, "content_size", size.rawValue])
     }
 
+    /// `nil` si el simulador no sabe decirlo.
+    public static func isDark(_ udid: String) async throws -> Bool? {
+        ["dark": true, "light": false][try await option(udid, "appearance")]
+    }
+
     public static func increasesContrast(_ udid: String) async throws -> Bool {
         try await option(udid, "increase_contrast") == "enabled"
     }

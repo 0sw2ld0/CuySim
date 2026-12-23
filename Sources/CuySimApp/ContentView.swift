@@ -78,7 +78,13 @@ struct ScreenView: View {
                         if let shape = model.screenShape { picture(shape) } else { Rectangle() }
                     }
                     .aspectRatio(CGFloat(live.width) / CGFloat(live.height), contentMode: .fit)
-                    .overlay { if model.tab == .measure { MeasureOverlay(image: live) } }
+                    .overlay {
+                        if model.tab == .measure {
+                            MeasureOverlay(image: live)
+                        } else if design == nil, let input = model.input {
+                            TouchPad(input: input, onTouch: model.touched)
+                        }
+                    }
                     .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
                 }
                 .padding(28)

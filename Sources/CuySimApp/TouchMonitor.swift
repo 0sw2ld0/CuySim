@@ -1,19 +1,20 @@
 import AppKit
 import CuySimCore
 
-/// Sigue los clics en la ventana del Simulador mientras se graba. macOS deja observar el ratón en
-/// otras apps sin pedir permisos (el teclado sí los necesita, y aquí no se usa).
+/// Reúne los toques mientras se graba: los de CuySim y los clics en la ventana del Simulador.
+/// macOS deja observar el ratón en otras apps sin pedir permisos (el teclado sí los necesita, y
+/// aquí no se usa).
 @MainActor
 final class TouchMonitor {
     private(set) var touches: [Touch] = []
     private var active = false
     private var screen: CGRect = .zero
     private var token: Any?
-    private let window: SimulatorWindow
+    /// `nil` si no se conocen las medidas de su ventana: entonces solo cuentan los toques hechos en CuySim.
+    var window: SimulatorWindow?
 
     /// Los tiempos se guardan según el reloj del sistema; al terminar se pasan a los del video.
-    init(window: SimulatorWindow) {
-        self.window = window
+    init() {
         token = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
             let time = event.timestamp, type = event.type
             guard let location = event.cgEvent?.location else { return }
@@ -28,19 +29,29 @@ final class TouchMonitor {
         active = false
     }
 
+    /// Un toque hecho sobre la pantalla que muestra CuySim.
+    func add(_ phase: TouchInput.Phase, at point: CGPoint, time: TimeInterval) {
+        switch phase {
+        case .down:
+            touches.append(Touch(.init(time: time, point: point)))
+            active = true
+        case .move where active: touches[touches.count - 1].move(.init(time: time, point: point))
+        case .up where active:
+            touches[touches.count - 1].lift(at: time)
+            active = false
+        default: break
+        }
+    }
+
     private func handle(_ type: NSEvent.EventType, at location: CGPoint, time: TimeInterval) {
         switch type {
         case .leftMouseDown:
-            guard let bounds = simulatorWindow(under: location), let rect = window.screenRect(in: bounds),
+            guard let bounds = simulatorWindow(under: location), let rect = window?.screenRect(in: bounds),
                   rect.contains(location) else { return }
             screen = rect
-            touches.append(Touch(.init(time: time, point: normalized(location))))
-            active = true
-        case .leftMouseDragged where active:
-            touches[touches.count - 1].move(.init(time: time, point: normalized(location)))
-        case .leftMouseUp where active:
-            touches[touches.count - 1].lift(at: time)
-            active = false
+            add(.down, at: normalized(location), time: time)
+        case .leftMouseDragged: add(.move, at: normalized(location), time: time)
+        case .leftMouseUp: add(.up, at: normalized(location), time: time)
         default: break
         }
     }

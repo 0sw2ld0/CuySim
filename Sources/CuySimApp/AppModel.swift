@@ -17,6 +17,8 @@ final class AppModel {
     private(set) var screenShape: CGImage?
     /// Aparte de `live`, para que los paneles no se redibujen con cada fotograma.
     private(set) var hasScreen = false
+    /// Para tocar y escribir desde CuySim. `nil` si este Xcode no lo permite.
+    private(set) var input: TouchInput?
     var liveError: String?
     var loaded = false
     var booting = false
@@ -83,6 +85,9 @@ final class AppModel {
     var permission = Permission.location
     var textSize = TextSize.large
     var highContrast = false
+    /// `nil` mientras no se sabe.
+    var isDark: Bool?
+    @ObservationIgnored private var changingAppearance = false
 
     var selected: Device? { devices.first { $0.udid == selectedID } }
 
@@ -120,6 +125,7 @@ final class AppModel {
         if resized {
             screenShape = nil
             measurement = nil
+            if input == nil { input = TouchInput(id) }
             // Mientras se consulta la ficha del modelo: los iPhone con pantalla de más de 1000 px son 3x.
             let tall = Double(max(image.width, image.height)) / Double(min(image.width, image.height)) > 1.7
             screenScale = tall && min(image.width, image.height) > 1000 ? 3 : 2
@@ -136,6 +142,7 @@ final class AppModel {
     private func clearScreen() {
         live = nil
         screenShape = nil
+        input = nil
         hasScreen = false
     }
 
@@ -162,6 +169,7 @@ final class AppModel {
         comparison = nil
         measurement = nil
         statusBarChanged = false
+        isDark = nil
         apps = []
         targetID = nil
         routeRunning = false
@@ -209,7 +217,28 @@ final class AppModel {
         setStatusBar(statusBar)
     }
 
-    func setAppearance(dark: Bool) { perform { try await Simctl.setAppearance($0, dark: dark) } }
+    func setAppearance(dark: Bool) {
+        guard let id = selectedID, dark != isDark else { return }
+        isDark = dark
+        changingAppearance = true
+        Task {
+            do { try await Simctl.setAppearance(id, dark: dark) } catch { report(error) }
+            changingAppearance = false
+        }
+    }
+
+    /// Se repite mientras la pestaña está abierta: también se cambia desde el Simulador o desde Ajustes.
+    func watchAppearance() async {
+        while !Task.isCancelled {
+            if hasScreen, !changingAppearance, let id = selectedID {
+                let before = isDark
+                let now = try? await Simctl.isDark(id)
+                // Si elegiste otra mientras se leía, la lectura ya es vieja.
+                if selectedID == id, !changingAppearance, isDark == before, now != before { isDark = now }
+            }
+            try? await Task.sleep(for: .seconds(isDark == nil ? 1 : 3))
+        }
+    }
 
     func newFile(_ ext: String) throws -> URL {
         let folder = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask)[0]
@@ -263,15 +292,18 @@ final class AppModel {
                 recordingStart = Date()
                 isRecording = true
                 if showsTouches, let device = selected {
-                    let current = recorder
+                    let monitor = TouchMonitor()
+                    touchMonitor = monitor
                     Task {
-                        guard let window = try? await Simctl.window(device, showsBezels: TouchMonitor.showsBezels),
-                              isRecording, recorder === current else { return }
-                        touchMonitor = TouchMonitor(window: window)
+                        monitor.window = try? await Simctl.window(device, showsBezels: TouchMonitor.showsBezels)
                     }
                 }
             } catch { report(error) }
         }
+    }
+
+    func touched(_ phase: TouchInput.Phase, at point: CGPoint, time: TimeInterval) {
+        touchMonitor?.add(phase, at: point, time: time)
     }
 
     func finishBeforeQuitting() { recorder?.stopBlocking() }

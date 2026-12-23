@@ -6,18 +6,18 @@ A free, open-source Mac companion for the iOS Simulator: framed screenshots, des
 
 ![CuySim showing a simulator, with the Capture tab open](docs/images/en-capture.webp)
 
-> **Version 0.1.0, early release.** Checked with macOS 26.5 and Xcode 26.5. It has not been tested with Xcode 27 and Device Hub yet.
+> **Version 0.1.1, early release.** Checked with macOS 26.5 and Xcode 26.5. It has not been tested with Xcode 27 and Device Hub yet.
 
 ## Install
 
-1. Download `CuySim-0.1.0.dmg` from [Releases](https://github.com/0sw2ld0/CuySim/releases).
+1. Download `CuySim-0.1.1.dmg` from [Releases](https://github.com/0sw2ld0/CuySim/releases).
 2. Open it and drag CuySim to Applications.
 3. Have Xcode installed, with at least one iOS simulator.
 
 The app is signed and notarized by Apple, and runs on Apple silicon and Intel Macs. It needs macOS 14 or later. To check your download, compare its fingerprint with the one on the release page:
 
 ```bash
-shasum -a 256 ~/Downloads/CuySim-0.1.0.dmg
+shasum -a 256 ~/Downloads/CuySim-0.1.1.dmg
 ```
 
 You can also [build it yourself](#build).
@@ -32,7 +32,7 @@ You can also [build it yourself](#build).
 
 **Capture**
 - Screenshots with or without a frame, on a transparent, white, black or gradient background.
-- Screen video in MP4, without a frame. It can show where you tap in the Simulator window, with the phone in portrait and without asking for permissions.
+- Screen video in MP4, without a frame. It can show where you tap, in CuySim or in the Simulator window, with the phone in portrait and without asking for permissions.
 - Trim the video and save it as MP4 or GIF. The original is never touched.
 - Clean status bar (9:41) or your own: time, battery, network, Wi-Fi, signal and carrier. One button brings the normal one back.
 - Light or dark appearance.
@@ -51,7 +51,7 @@ You can also [build it yourself](#build).
 - Color picker with a magnifier. Copy the color as hex, SwiftUI or UIKit.
 
 **Location**
-- Pick a point on the map or type coordinates, and move with the joystick.
+- Pick a point on the map or type coordinates, zoom with + and −, and move with the joystick.
 - Make a route by clicking or import a GPX, and follow it on foot, by bike or by car.
 
 **App**
@@ -65,7 +65,11 @@ You can also [build it yourself](#build).
 
 ![Saved Data window with the keys of a test app](docs/images/en-data.webp)
 
-CuySim shows the simulator’s screen but doesn’t control it: to tap in your app, keep using the Simulator.
+**Use the iPhone from CuySim**
+- Click to tap, drag to swipe and type with your keyboard, without going to the Simulator.
+- Scroll with the wheel or the trackpad. Pinch on the trackpad, or hold ⌥ and drag, to zoom: two circles show your fingers.
+- Start at the edge of the screen to go home, go back, or open notifications and Control Center.
+- It doesn’t work in Measure, or in Compare while a design is loaded: there, the mouse has another job.
 
 ## Build
 
@@ -127,11 +131,13 @@ CuySim shows the screen in its own window instead of attaching to the Simulator�
 | Path | Contents |
 |---|---|
 | `Sources/CuySimCore` | Simulator, frames, comparison and routes |
-| `Sources/SimulatorScreen` | Direct screen reading (CoreSimulator) |
+| `Sources/SimulatorScreen` | Direct screen reading, touches and keyboard (CoreSimulator, SimulatorKit) |
 | `Sources/CuySimApp` | SwiftUI interface |
 | `Sources/cuysim-cli` | Terminal command |
 
-Touches come from your clicks: while recording, CuySim watches the mouse over the Simulator window, works out the point on the screen and draws a circle on the video at the end. That takes a few seconds and makes the file bigger. Touches made by an agent or an automated test don’t show. With two simulators open, don’t touch the one you’re not recording: CuySim can’t tell them apart. Device Hub, from Xcode 27, is not supported.
+Touches and keys are sent with SimulatorKit, which comes with Xcode and is undocumented too. If an Xcode doesn’t have it, CuySim only shows the screen.
+
+The touches in the video come from your clicks: while recording, CuySim also watches the mouse over the Simulator window, works out the point on the screen and draws a circle on the video at the end. That takes a few seconds and makes the file bigger. Pinches, and touches made by an agent or an automated test, don’t show. With two simulators open, don’t touch the one you’re not recording: CuySim can’t tell them apart. Device Hub, from Xcode 27, is not supported.
 
 Saved data is read and written with `defaults` inside the simulator, not by editing the file: iOS keeps a copy in memory and would overwrite the change. A running app reads the new value right away, but iOS doesn’t notify it, so a screen that is already drawn may not change until you reopen the app.
 
