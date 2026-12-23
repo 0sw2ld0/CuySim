@@ -17,11 +17,27 @@ cuysim: capturas, comparación y ubicación para el simulador de iOS
   cuysim permission <grant|revoke|reset> <permiso> <app>
   cuysim text-size [<tamaño>]
 
+  cuysim defaults list <app> [--group <grupo>]
+  cuysim defaults get <app> <clave>
+  cuysim defaults set <app> <clave> <tipo> <valor>
+  cuysim defaults delete <app> <clave>
+                    Tipos: string, integer, real, boolean, date, data, array, dictionary
+
+  cuysim status-bar clean | clear
+  cuysim status-bar set [--time 9:41] [--battery 80] [--battery-state charging] [--network 5g]
+                        [--wifi 0-3] [--signal 0-4] [--operator <nombre>]
+  cuysim keychain reset --yes   Borra el llavero de TODO el simulador. No se puede deshacer
+
+  cuysim video trim <video> --output <nuevo.mp4> [--start <s>] [--end <s>]
+  cuysim video gif <video> --output <nuevo.gif> [--start <s>] [--end <s>] [--fps 15] [--width 480]
+
   cuysim live [--seconds <s>] [--mode simctl]   Mide la fluidez de la vista en vivo
 
   --device <UDID>   Simulador que se usa. Por defecto, el primero encendido.
 
 <app> es el identificador que muestra cuysim apps, como com.ejemplo.miapp.
+Lo que no indiques en status-bar set queda como en la barra limpia.
+Tras «--», nada se toma por una opción: cuysim defaults set <app> <clave> string -- --texto
 compare termina con código 2 si la diferencia supera --max (por defecto, 1).
 """
 
@@ -30,12 +46,21 @@ compare termina con código 2 si la diferencia supera --max (por defecto, 1).
 struct Arguments {
     var positional: [String] = []
     var options: [String: String] = [:]
+    var confirmed = false
 
     init(_ raw: [String]) throws {
-        let known: Set = ["frame", "output", "max", "ignore-top", "speed", "device", "seconds", "mode"]
+        let known: Set = ["frame", "output", "max", "ignore-top", "speed", "device", "seconds", "mode", "group",
+                          "time", "battery", "battery-state", "network", "wifi", "signal", "operator",
+                          "start", "end", "fps", "width"]
         var index = 0
         while index < raw.count {
-            if raw[index].hasPrefix("--") {
+            if raw[index] == "--" {
+                positional += raw[(index + 1)...]
+                break
+            } else if raw[index] == "--yes" {
+                confirmed = true
+                index += 1
+            } else if raw[index].hasPrefix("--") {
                 let name = String(raw[index].dropFirst(2))
                 guard known.contains(name) else { throw SimctlError("Opción desconocida: --\(name)") }
                 guard index + 1 < raw.count else { throw SimctlError("Falta el valor de --\(name)") }
@@ -62,12 +87,22 @@ struct Arguments {
     }
 }
 
+/// Una de las opciones de un enum, o la lista de las que valen.
+func choice<T: RawRepresentable & CaseIterable>(_ args: Arguments, _ name: String, _ value: inout T) throws where T.RawValue == String {
+    guard let text = args.options[name] else { return }
+    guard let found = T(rawValue: text) else {
+        throw SimctlError("--\(name): " + T.allCases.map(\.rawValue).joined(separator: ", "))
+    }
+    value = found
+}
+
 func file(_ path: String) -> URL { URL(fileURLWithPath: (path as NSString).expandingTildeInPath) }
 
 func run() async throws -> Int32 {
     let args = try Arguments(Array(CommandLine.arguments.dropFirst()))
     let command = args.positional.first ?? "help"
     if command == "help" { print(help); return 0 }
+    if command == "video" { try await video(args); return 0 }
     let devices = try await Simctl.devices()
     if command == "list" {
         for d in devices { print("\(d.isBooted ? "●" : "○") \(d.udid)  \(d.name)  \(d.runtime)") }
@@ -112,6 +147,37 @@ func run() async throws -> Int32 {
             throw SimctlError("Tamaños: " + TextSize.allCases.map(\.rawValue).joined(separator: ", "))
         }
         try await Simctl.setTextSize(udid, size)
+    case "defaults": try await defaults(args, udid)
+    case "status-bar":
+        switch try args.at(1, "clean, clear o set") {
+        case "clean": try await Simctl.setStatusBar(udid, StatusBar())
+        case "clear": try await Simctl.setStatusBar(udid, nil)
+        case "set":
+            var bar = StatusBar()
+            bar.time = args.options["time"] ?? bar.time
+            bar.carrier = args.options["operator"] ?? bar.carrier
+            if let text = args.options["battery"] {
+                guard let level = Int(text) else { throw SimctlError("--battery debe ser un número entero") }
+                bar.batteryLevel = level
+            }
+            try choice(args, "battery-state", &bar.battery)
+            try choice(args, "network", &bar.network)
+            try choice(args, "wifi", &bar.wifi)
+            try choice(args, "signal", &bar.signal)
+            guard args.options["wifi"] == nil || bar.network == .wifi else {
+                throw SimctlError("--wifi solo se ve con --network wifi")
+            }
+            try await Simctl.setStatusBar(udid, bar)
+        default: throw SimctlError("Usa clean, clear o set")
+        }
+    case "keychain":
+        guard try args.at(1, "reset") == "reset" else { throw SimctlError("Usa: cuysim keychain reset --yes") }
+        guard args.confirmed else {
+            throw SimctlError("Esto borra el llavero de todas las apps de «\(device.name)» (\(udid)) y no se puede deshacer. "
+                              + "Si estás de acuerdo, repite la orden con --yes")
+        }
+        try await Simctl.resetKeychain(udid)
+        print("Llavero de «\(device.name)» borrado")
     case "live":
         // Diagnóstico de la vista en vivo: imágenes distintas y capturas por segundo.
         let seconds = try args.number("seconds", default: 5)
@@ -149,6 +215,49 @@ func run() async throws -> Int32 {
         throw SimctlError("Orden desconocida: \(command). Usa: cuysim help")
     }
     return 0
+}
+
+func defaults(_ args: Arguments, _ udid: String) async throws {
+    let action = try args.at(1, "list, get, set o delete"), app = try args.at(2, "la app")
+    let domains = try await Simctl.defaultsDomains(udid, app)
+    let group = args.options["group"]
+    guard let domain = domains.first(where: { group == nil ? !$0.isGroup : $0.isGroup && $0.name == group }) else {
+        let names = domains.filter(\.isGroup).map(\.name)
+        throw SimctlError(names.isEmpty ? "La app no comparte ningún grupo" : "Grupos: " + names.joined(separator: ", "))
+    }
+    switch action {
+    case "list":
+        for entry in try await Simctl.defaults(udid, domain) { print("\(entry.key)  \(entry.type.rawValue)  \(entry.summary)") }
+    case "get":
+        let key = try args.at(3, "la clave")
+        guard let entry = try await Simctl.defaults(udid, domain).first(where: { $0.key == key }) else {
+            throw SimctlError("La clave «\(key)» no existe")
+        }
+        print(entry.text)
+    case "set":
+        guard let type = DefaultsType(rawValue: try args.at(4, "el tipo")) else {
+            throw SimctlError("Tipos: " + DefaultsType.allCases.map(\.rawValue).joined(separator: ", "))
+        }
+        try await Simctl.setDefault(udid, domain, key: args.at(3, "la clave"), type: type, text: args.at(5, "el valor"))
+    case "delete": try await Simctl.deleteDefault(udid, domain, key: args.at(3, "la clave"))
+    default: throw SimctlError("Usa list, get, set o delete")
+    }
+}
+
+func video(_ args: Arguments) async throws {
+    let action = try args.at(1, "trim o gif"), source = file(try args.at(2, "el video"))
+    guard let output = args.options["output"].map(file) else { throw SimctlError("Falta --output") }
+    let start = try args.number("start", default: 0)
+    let end = try args.options["end"] == nil ? nil : args.number("end", default: 0)
+    switch action {
+    case "trim": try await VideoEdit.trim(source, from: start, to: end, output: output)
+    case "gif":
+        // El máximo evita que un número enorme no quepa en un entero.
+        try await VideoEdit.gif(source, from: start, to: end, fps: args.number("fps", default: 15),
+                                width: Int(min(args.number("width", default: 480), 4096)), output: output)
+    default: throw SimctlError("Usa trim o gif")
+    }
+    print(output.path)
 }
 
 do { exit(try await run()) } catch {

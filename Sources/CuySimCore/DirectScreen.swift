@@ -12,7 +12,7 @@ public struct DirectScreen: @unchecked Sendable {
 
     public static func find(_ udid: String) async -> DirectScreen? {
         guard let folder = Simctl.developerDir,
-              let surface = CuyCopySimulatorSurface(udid, folder),
+              let surface = CuyCopySimulatorSurface(udid, folder, Simctl.deviceSet.last),
               IOSurfaceGetPixelFormat(surface) == 0x4247_5241 /* BGRA */ else { return nil }
         return DirectScreen(surface: surface)
     }

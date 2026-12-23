@@ -1,0 +1,143 @@
+# CuySim
+
+[English](README.md) · **Español**
+
+App de Mac, gratuita y de código abierto, para acompañar al simulador de iOS: capturas con marco, comparación con el diseño, medidas, ubicación simulada y los datos guardados de tu app. En español e inglés, sin cuenta y sin dependencias externas.
+
+![CuySim mostrando un simulador, con la pestaña Captura abierta](docs/images/es-captura.webp)
+
+> **Versión 0.1.0, de prueba.** Comprobada con macOS 26.5 y Xcode 26.5. Con Xcode 27 y Device Hub todavía no se ha probado.
+
+## Instalar
+
+1. Descarga `CuySim-0.1.0.dmg` desde [Releases](https://github.com/0sw2ld0/CuySim/releases).
+2. Ábrelo y arrastra CuySim a Aplicaciones.
+3. Ten instalado Xcode, con al menos un simulador de iOS.
+
+La app está firmada y notarizada por Apple, y funciona en Mac con chip de Apple o Intel. Pide macOS 14 o posterior. Para comprobar la descarga, compara su huella con la que aparece en la página de la versión:
+
+```bash
+shasum -a 256 ~/Downloads/CuySim-0.1.0.dmg
+```
+
+También puedes [compilarla tú](#compilar).
+
+## Qué hace
+
+| Comparar con el diseño | Medir |
+|---|---|
+| ![Dos versiones de una pantalla superpuestas](docs/images/es-comparar.webp) | ![Reglas, medidas y selector de color](docs/images/es-medir.webp) |
+| **Ubicación** | **App** |
+| ![Mapa con un punto elegido](docs/images/es-ubicacion.webp) | ![Notificaciones, enlaces y permisos](docs/images/es-app.webp) |
+
+
+**Captura**
+- Imagen con o sin marco, y fondo transparente, blanco, negro o degradado.
+- Video de la pantalla en MP4, sin marco. Puede mostrar dónde tocas en la ventana del Simulador, con el teléfono en vertical y sin pedir permisos.
+- Recorta el video y guárdalo en MP4 o en GIF. El original no se toca.
+- Barra de estado limpia (9:41) o a tu medida: hora, batería, red, Wi-Fi, cobertura y operador. Un botón la devuelve a la normalidad.
+- Apariencia clara u oscura.
+- Todo se guarda en `~/Pictures/CuySim`. La última captura se puede copiar o arrastrar a otra app.
+
+![Demostración grabada y convertida en GIF con CuySim](docs/images/demo-es.gif)
+
+**Comparar**
+- Carga un diseño o fija la pantalla actual para ver qué cambia.
+- Tres vistas: superponer, dividir y diferencia, con el porcentaje de pantalla distinta.
+- Puede ignorar la barra de estado.
+
+**Medir**
+- Reglas y cuadrícula en puntos, los mismos que usas en SwiftUI y UIKit.
+- Arrastra sobre la pantalla para medir cualquier zona.
+- Selector de color con lupa. Copia el color en hexadecimal, SwiftUI o UIKit.
+
+**Ubicación**
+- Elige un punto en el mapa o escribe unas coordenadas, y muévete con el joystick.
+- Crea una ruta con clics o importa un GPX, y recórrela a pie, en bici o en auto.
+
+**App**
+- Abre y cierra tu app.
+- Envía notificaciones push, con título y mensaje o con tu propio JSON.
+- Abre enlaces de tu app y recuerda los últimos.
+- Permite, deniega o restablece permisos. Apple no deja cambiar así la cámara ni las notificaciones.
+- Cambia el tamaño del texto y el contraste, y añade fotos, videos y contactos.
+- Mira, busca, cambia, añade y elimina los datos que tu app guarda en `UserDefaults`, también los de sus grupos compartidos. Cada valor conserva su tipo.
+- Borra el llavero. Afecta a **todas** las apps del simulador y no se puede deshacer, así que pide confirmación.
+
+![Ventana Datos guardados con las claves de una app de prueba](docs/images/es-datos.webp)
+
+CuySim muestra la pantalla del simulador, pero no la controla: para tocar tu app sigues usando el Simulador.
+
+## Compilar
+
+Necesitas macOS 14 o posterior y Xcode.
+
+```bash
+./build-app.sh
+```
+
+```bash
+open CuySim.app
+```
+
+La app se firma solo para tu Mac. Para una compilación más rápida, sin Intel: `RAPIDO=1 ./build-app.sh`. Con tu propio certificado de Apple, `crear-descarga.sh` prepara un DMG firmado y notarizado.
+
+Pruebas:
+
+```bash
+swift test
+```
+
+## Desde la Terminal
+
+La app incluye la orden `cuysim`, en `CuySim.app/Contents/Helpers/cuysim`:
+
+```text
+cuysim list
+cuysim screenshot inicio.png --frame gradient
+cuysim compare diseño.png --max 1 --ignore-top 7 --output diferencia.png
+cuysim location set "-12.0464,-77.0428"
+cuysim location route ruta.gpx --speed 1.4
+cuysim location clear
+cuysim apps
+cuysim push com.ejemplo.miapp aviso.json
+cuysim open miapp://perfil/42
+cuysim permission grant photos com.ejemplo.miapp
+cuysim text-size accessibility-large
+cuysim defaults list com.ejemplo.miapp
+cuysim defaults set com.ejemplo.miapp visitas integer 3
+cuysim defaults delete com.ejemplo.miapp visitas
+cuysim status-bar set --time 14:05 --network 5g --battery 20
+cuysim status-bar clear
+cuysim video trim demo.mp4 --start 1 --end 6 --output corto.mp4
+cuysim video gif demo.mp4 --start 1 --end 6 --output demo.gif
+cuysim keychain reset --yes
+cuysim live
+```
+
+`cuysim help` enseña todas las opciones. `defaults` acepta `--group <grupo>` para los datos compartidos. `keychain reset` borra el llavero de todo el simulador; sin `--yes` solo avisa.
+
+`live` mide la fluidez de la vista en vivo y dice qué vía usa. `compare` termina con código 2 si la diferencia supera `--max`, así que sirve para pruebas automáticas. Con `--device <UDID>` eliges el simulador; por defecto se usa el primero encendido.
+
+## Cómo funciona
+
+Las capturas, los videos, los ajustes y la ubicación pasan por `simctl`, la herramienta de Apple. La vista en vivo lee la pantalla directamente de CoreSimulator, porque lanzar `simctl` en cada imagen iba a tirones. CoreSimulator no está documentado y puede cambiar con cada Xcode; si falla, CuySim vuelve a `simctl`: más lento, pero funciona.
+
+CuySim enseña la pantalla en su propia ventana en lugar de acoplarse a la del Simulador, por lo que no pide permisos de Accesibilidad ni de Grabación de pantalla. El marco es un dibujo propio.
+
+| Archivo | Contenido |
+|---|---|
+| `Sources/CuySimCore` | Simulador, marcos, comparación y rutas |
+| `Sources/SimulatorScreen` | Lectura directa de la pantalla (CoreSimulator) |
+| `Sources/CuySimApp` | Interfaz SwiftUI |
+| `Sources/cuysim-cli` | Orden de Terminal |
+
+Los toques salen de tus clics: mientras grabas, CuySim observa el ratón sobre la ventana del Simulador, calcula el punto de la pantalla y dibuja un círculo en el video al terminar. Ese paso tarda unos segundos y el archivo pesa más. No se ven los toques que haga un agente o una prueba automática. Con dos simuladores abiertos, deja sin tocar el que no grabas: CuySim no los distingue. Device Hub, de Xcode 27, no está contemplado.
+
+Los datos guardados se leen y se escriben con `defaults` dentro del simulador, no tocando el archivo: iOS guarda una copia en memoria y pisaría el cambio. La app abierta lee el valor nuevo al momento, pero iOS no la avisa, así que una pantalla ya dibujada puede no cambiar hasta que la reabras.
+
+Para probar CuySim sin tocar tus simuladores, usa otro grupo: `CUYSIM_DEVICE_SET=<carpeta>`. Vale para la app y para la orden.
+
+## Licencia
+
+[MIT](LICENSE). CuySim no tiene relación con Apple ni con RocketSim.

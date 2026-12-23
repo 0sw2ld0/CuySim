@@ -41,7 +41,11 @@ public enum Simctl {
         URL(fileURLWithPath: $0).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path
     }
 
+    /// Otro grupo de simuladores, para probar CuySim sin tocar los tuyos: `CUYSIM_DEVICE_SET=<carpeta>`.
+    static let deviceSet: [String] = ProcessInfo.processInfo.environment["CUYSIM_DEVICE_SET"].map { ["--set", $0] } ?? []
+
     private static func runBlocking(_ arguments: [String]) throws -> Data {
+        let arguments = deviceSet + arguments
         if let path, FileManager.default.isExecutableFile(atPath: path) { return try execute(path, arguments) }
         return try execute("/usr/bin/xcrun", ["simctl"] + arguments)
     }
@@ -132,18 +136,6 @@ public enum Simctl {
         try await run(["ui", udid, "appearance", dark ? "dark" : "light"])
     }
 
-    public static func setCleanStatusBar(_ udid: String, _ enabled: Bool) async throws {
-        try await run(enabled
-            ? ["status_bar", udid, "override", "--time", "9:41", "--dataNetwork", "wifi",
-               "--wifiMode", "active", "--wifiBars", "3", "--cellularMode", "active",
-               "--cellularBars", "4", "--batteryState", "discharging", "--batteryLevel", "100"]
-            : ["status_bar", udid, "clear"])
-    }
-
-    public static func hasStatusBarOverride(_ udid: String) async throws -> Bool {
-        String(decoding: try await run(["status_bar", udid, "list"]), as: UTF8.self).contains("Time:")
-    }
-
     public static func setLocation(_ udid: String, _ point: Coordinate) async throws {
         try await run(["location", udid, "set", point.simctl])
     }
@@ -179,7 +171,7 @@ public final class Recorder: @unchecked Sendable {
     public init(udid: String, url: URL) throws {
         self.url = url
         process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
-        process.arguments = ["simctl", "io", udid, "recordVideo", "--codec=h264", "--force", url.path]
+        process.arguments = ["simctl"] + Simctl.deviceSet + ["io", udid, "recordVideo", "--codec=h264", "--force", url.path]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = errors
         errors.fileHandleForReading.readabilityHandler = { [weak self] handle in

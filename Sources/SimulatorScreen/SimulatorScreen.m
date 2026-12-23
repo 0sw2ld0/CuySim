@@ -14,7 +14,7 @@ static id CallWithError(id target, NSString *name) {
     return ((id (*)(id, SEL, NSError **))objc_msgSend)(target, selector, NULL);
 }
 
-IOSurfaceRef CuyCopySimulatorSurface(NSString *udid, NSString *developerDir) {
+IOSurfaceRef CuyCopySimulatorSurface(NSString *udid, NSString *developerDir, NSString *deviceSet) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         dlopen("/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator", RTLD_NOW);
@@ -24,7 +24,13 @@ IOSurfaceRef CuyCopySimulatorSurface(NSString *udid, NSString *developerDir) {
         SEL shared = NSSelectorFromString(@"sharedServiceContextForDeveloperDir:error:");
         if (![contextClass respondsToSelector:shared]) return NULL;
         id context = ((id (*)(id, SEL, NSString *, NSError **))objc_msgSend)(contextClass, shared, developerDir, NULL);
-        id devices = Call(CallWithError(context, @"defaultDeviceSetWithError:"), @"availableDevices");
+        id set = nil;
+        SEL custom = NSSelectorFromString(@"deviceSetWithPath:error:");
+        if (!deviceSet) set = CallWithError(context, @"defaultDeviceSetWithError:");
+        else if ([context respondsToSelector:custom]) {
+            set = ((id (*)(id, SEL, NSString *, NSError **))objc_msgSend)(context, custom, deviceSet, NULL);
+        }
+        id devices = Call(set, @"availableDevices");
         if (![devices isKindOfClass:NSArray.class]) return NULL;
 
         for (id device in devices) {

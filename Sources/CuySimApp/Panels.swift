@@ -4,6 +4,7 @@ import SwiftUI
 
 struct CapturePanel: View {
     @Environment(AppModel.self) private var model
+    @State private var customizesStatusBar = false
 
     var body: some View {
         @Bindable var model = model
@@ -21,14 +22,23 @@ struct CapturePanel: View {
                 }
                 Section {
                     Toggle(L("Mostrar los toques", "Show touches"), isOn: $model.showsTouches).disabled(model.isRecording)
+                    Button(L("Recortar un video…", "Trim a Video…")) { model.chooseVideo() }.disabled(model.isRecording)
                 } header: { Text("Video") } footer: {
                     Text(L("Marca dónde haces clic en la ventana del Simulador, en vertical.",
                            "Marks where you click in the Simulator window, in portrait."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section(L("Simulador", "Simulator")) {
-                    Toggle(L("Barra de estado limpia (9:41)", "Clean status bar (9:41)"), isOn: Binding(
-                        get: { model.cleanStatusBar }, set: { model.setCleanStatusBar($0) }))
+                    LabeledContent(L("Barra de estado", "Status bar")) {
+                        Button(L("Limpia (9:41)", "Clean (9:41)")) { model.setStatusBar(StatusBar()) }
+                        Button(L("Normal", "Normal")) { model.setStatusBar(nil) }.disabled(!model.statusBarChanged)
+                    }
+                    Button { customizesStatusBar.toggle() } label: {
+                        Label(L("Personalizar la barra", "Customize Status Bar"),
+                              systemImage: customizesStatusBar ? "chevron.down" : "chevron.right")
+                    }
+                    .buttonStyle(.plain)
+                    if customizesStatusBar { StatusBarFields() }
                     LabeledContent(L("Apariencia", "Appearance")) {
                         Button(L("Clara", "Light")) { model.setAppearance(dark: false) }
                         Button(L("Oscura", "Dark")) { model.setAppearance(dark: true) }
@@ -37,6 +47,7 @@ struct CapturePanel: View {
                 if let file = model.lastFile { LastCapture(file: file) }
             }
             .formStyle(.grouped)
+            .sheet(item: $model.editedVideo) { VideoEditor(url: $0.url) }
             Divider()
             HStack {
                 Button { model.toggleRecording() } label: {
@@ -88,13 +99,16 @@ private struct LastCapture: View {
                             NSWorkspace.shared.activateFileViewerSelecting([file])
                         }
                     }
+                    if file.pathExtension == "mp4" {
+                        Button(L("Recortar o crear GIF…", "Trim or Make GIF…")) { model.editedVideo = EditedVideo(url: file) }
+                    }
                     Text(L("Arrástrala a otra app", "Drag it into another app")).font(.caption).foregroundStyle(.secondary)
                 }
             }
             .onDrag { NSItemProvider(contentsOf: file) ?? NSItemProvider() }
         }
         .task(id: file) {
-            thumbnail = file.pathExtension == "png" ? NSImage(contentsOf: file) : nil
+            thumbnail = ["png", "gif"].contains(file.pathExtension) ? NSImage(contentsOf: file) : nil
         }
     }
 }

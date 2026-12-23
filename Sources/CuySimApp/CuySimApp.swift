@@ -5,6 +5,13 @@ import SwiftUI
 struct CuySimApp: App {
     @State private var model = AppModel()
 
+    init() {
+        // Las comillas y guiones «inteligentes» de macOS estropearían el JSON y el XML que escribas.
+        for key in ["NSAutomaticQuoteSubstitutionEnabled", "NSAutomaticDashSubstitutionEnabled", "NSAutomaticTextReplacementEnabled"] {
+            UserDefaults.standard.set(false, forKey: key)
+        }
+    }
+
     var body: some Scene {
         Window("CuySim", id: "main") {
             ContentView()
@@ -27,5 +34,9 @@ struct CuySimApp: App {
                 .disabled(!model.hasScreen && !model.isRecording)
             }
         }
+        Window(L("Datos guardados", "Saved Data"), id: DefaultsWindow.id) {
+            DefaultsWindow().environment(model)
+        }
+        .defaultSize(width: 860, height: 520)
     }
 }

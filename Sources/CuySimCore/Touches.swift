@@ -80,24 +80,7 @@ public enum TouchVideo {
             }
             request.finish(with: image.cropped(to: request.sourceImage.extent), context: nil)
         }
-        // simctl solo guarda imágenes cuando algo cambia; el círculo necesita un ritmo constante.
-        // Sin quitar la pista de referencia, frameDuration no se tiene en cuenta.
-        composition.sourceTrackIDForFrameTiming = kCMPersistentTrackID_Invalid
-        composition.frameDuration = CMTime(value: 1, timescale: 60)
-
-        guard let export = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality) else {
-            throw SimctlError(L("No se pudo preparar el video.", "The video could not be prepared."))
-        }
-        let output = url.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString).mp4")
-        defer { try? FileManager.default.removeItem(at: output) }
-        export.videoComposition = composition
-        export.outputURL = output
-        export.outputFileType = .mp4
-        await export.export()
-        guard export.status == .completed else {
-            throw export.error ?? SimctlError(L("No se pudieron dibujar los toques.", "The touches could not be drawn."))
-        }
-        _ = try FileManager.default.replaceItemAt(url, withItemAt: output)
+        try await VideoEdit.export(asset, composition, to: url)
     }
 
     /// Gris translúcido con borde blanco: se distingue sobre fondos claros y oscuros.

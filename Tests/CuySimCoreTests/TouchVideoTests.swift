@@ -4,7 +4,7 @@ import XCTest
 
 final class TouchVideoTests: XCTestCase {
     /// Un video blanco con solo dos imágenes, como los que deja simctl con la pantalla quieta.
-    private func stillVideo(_ url: URL) async throws {
+    static func stillVideo(_ url: URL, shades: [UInt8] = [255, 255]) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 200, AVVideoHeightKey: 400])
@@ -12,25 +12,25 @@ final class TouchVideoTests: XCTestCase {
         writer.add(input)
         writer.startWriting()
         writer.startSession(atSourceTime: .zero)
-        for second in [0.0, 1.0] {
+        for (index, shade) in shades.enumerated() {
             var buffer: CVPixelBuffer?
             CVPixelBufferCreate(nil, 200, 400, kCVPixelFormatType_32BGRA, nil, &buffer)
             let pixels = try XCTUnwrap(buffer)
             CVPixelBufferLockBaseAddress(pixels, [])
-            memset(CVPixelBufferGetBaseAddress(pixels), 255, CVPixelBufferGetDataSize(pixels))
+            memset(CVPixelBufferGetBaseAddress(pixels), Int32(shade), CVPixelBufferGetDataSize(pixels))
             CVPixelBufferUnlockBaseAddress(pixels, [])
             while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(5)) }
-            adaptor.append(pixels, withPresentationTime: CMTime(seconds: second, preferredTimescale: 600))
+            adaptor.append(pixels, withPresentationTime: CMTime(value: CMTimeValue(index), timescale: 1))
         }
         input.markAsFinished()
-        writer.endSession(atSourceTime: CMTime(seconds: 2, preferredTimescale: 600))
+        writer.endSession(atSourceTime: CMTime(value: CMTimeValue(shades.count), timescale: 1))
         await writer.finishWriting()
     }
 
     func testDrawsTouchesOnStillVideo() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("cuysim-\(UUID().uuidString).mp4")
         defer { try? FileManager.default.removeItem(at: url) }
-        try await stillVideo(url)
+        try await Self.stillVideo(url)
         var touch = Touch(.init(time: 0.5, point: CGPoint(x: 0.25, y: 0.75)))
         touch.lift(at: 0.8)
         try await TouchVideo.draw([touch], on: url, screenWidth: 200)

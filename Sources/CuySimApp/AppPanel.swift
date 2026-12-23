@@ -9,17 +9,31 @@ extension AppModel {
     func watchApps() async {
         while !Task.isCancelled {
             if hasScreen, let id = selectedID {
-                if let found = try? await Simctl.apps(id), selectedID == id {
-                    if found != apps { apps = found }
-                    if targetApp == nil {
-                        let last = UserDefaults.standard.string(forKey: "app")
-                        targetID = (found.first { $0.bundleID == last } ?? found.first)?.bundleID
-                    }
-                }
+                await refreshApps()
                 if let size = try? await Simctl.textSize(id), selectedID == id, size != textSize { textSize = size }
                 if let on = try? await Simctl.increasesContrast(id), selectedID == id, on != highContrast { highContrast = on }
             }
             try? await Task.sleep(for: .seconds(4))
+        }
+    }
+
+    func refreshApps() async {
+        guard let id = selectedID, let found = try? await Simctl.apps(id), selectedID == id else { return }
+        if found != apps { apps = found }
+        if targetApp == nil {
+            let last = UserDefaults.standard.string(forKey: "app")
+            targetID = (found.first { $0.bundleID == last } ?? found.first)?.bundleID
+        }
+    }
+
+    func chooseApp(_ bundleID: String?) {
+        targetID = bundleID
+        UserDefaults.standard.set(bundleID, forKey: "app")
+    }
+
+    func resetKeychain(_ device: Device) {
+        act(L("Llavero de \(device.name) borrado", "\(device.name) keychain erased")) { _ in
+            try await Simctl.resetKeychain(device.udid)
         }
     }
 
@@ -102,6 +116,9 @@ extension AppModel {
 
 struct AppPanel: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
+    /// El simulador se fija al pedir la confirmación: no cambia aunque elijas otro.
+    @State private var keychainDevice: Device?
 
     var body: some View {
         @Bindable var model = model
@@ -113,15 +130,14 @@ struct AppPanel: View {
                                "None of your apps are on this simulator. Install one from Xcode."))
                             .foregroundStyle(.secondary)
                     } else {
-                        Picker(L("App de prueba", "Test app"), selection: Binding(get: { model.targetID }, set: {
-                            model.targetID = $0
-                            UserDefaults.standard.set($0, forKey: "app")
-                        })) {
+                        Picker(L("App de prueba", "Test app"), selection: Binding(get: { model.targetID }, set: { model.chooseApp($0) })) {
                             ForEach(model.apps) { Text($0.name).tag(Optional($0.bundleID)) }
                         }
                         HStack {
                             Button(L("Abrir", "Open")) { model.launchApp() }
                             Button(L("Cerrar", "Close")) { model.quitApp() }
+                            Button(L("Datos guardados…", "Saved Data…")) { openWindow(id: DefaultsWindow.id) }
+                                .help(L("Ver y cambiar sus UserDefaults", "View and change its UserDefaults"))
                         }
                     }
                 }
@@ -144,7 +160,7 @@ struct AppPanel: View {
                                "It only shows if you already allowed the app’s notifications in the simulator."))
                 }
                 Section(L("Enlace", "Link")) {
-                    TextField(L("Dirección", "Address"), text: $model.link, prompt: Text("miapp://perfil/42"))
+                    TextField(L("Dirección", "Address"), text: $model.link, prompt: Text(verbatim: L("miapp://perfil/42", "myapp://profile/42")))
                         .onSubmit { model.openLink() }
                     HStack {
                         Button(L("Abrir enlace", "Open Link")) { model.openLink() }.disabled(model.link.isEmpty)
@@ -187,6 +203,11 @@ struct AppPanel: View {
                     footnote(L("También puedes arrastrarlos aquí: imágenes, videos o contactos (.vcf).",
                                "You can also drop them here: images, videos or contacts (.vcf)."))
                 }
+                Section(L("Llavero del simulador", "Simulator Keychain")) {
+                    Button(L("Borrar el llavero…", "Erase Keychain…"), role: .destructive) { keychainDevice = model.selected }
+                    footnote(L("Borra las contraseñas y sesiones de todas las apps del simulador, no solo de la elegida arriba.",
+                               "Erases the passwords and sessions of every app on the simulator, not just the one chosen above."))
+                }
             }
             .formStyle(.grouped)
             if let notice = model.notice {
@@ -202,6 +223,17 @@ struct AppPanel: View {
             return !urls.isEmpty
         }
         .task(id: model.selectedID) { await model.watchApps() }
+        .confirmationDialog(
+            L("¿Borrar el llavero de «\(keychainDevice?.name ?? "")»?", "Erase the keychain of “\(keychainDevice?.name ?? "")”?"),
+            isPresented: Binding(get: { keychainDevice != nil }, set: { if !$0 { keychainDevice = nil } }),
+            presenting: keychainDevice
+        ) { device in
+            Button(L("Borrar el llavero", "Erase Keychain"), role: .destructive) { model.resetKeychain(device) }
+            Button(L("Cancelar", "Cancel"), role: .cancel) {}
+        } message: { _ in
+            Text(L("Afecta a todas las apps de este simulador: tendrás que volver a iniciar sesión en ellas. No se puede deshacer.",
+                   "It affects every app on this simulator: you’ll have to sign in again. This can’t be undone."))
+        }
     }
 
     private func footnote(_ text: String) -> some View {

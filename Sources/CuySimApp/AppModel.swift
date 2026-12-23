@@ -26,7 +26,11 @@ final class AppModel {
     // Captura
     var framed = true
     var background = FrameBackground.gradient
-    var cleanStatusBar = false
+    /// La barra de estado del simulador no es la normal.
+    var statusBarChanged = false
+    var statusBar = UserDefaults.standard.data(forKey: "statusBar")
+        .flatMap { try? JSONDecoder().decode(StatusBar.self, from: $0) } ?? StatusBar()
+    var editedVideo: EditedVideo?
     var lastFile: URL?
     var isCapturing = false
     var isRecording = false
@@ -157,7 +161,7 @@ final class AppModel {
         liveError = nil
         comparison = nil
         measurement = nil
-        cleanStatusBar = false
+        statusBarChanged = false
         apps = []
         targetID = nil
         routeRunning = false
@@ -165,7 +169,7 @@ final class AppModel {
         // Otra sesión, o esta app antes de cerrarse, pudo dejar la barra modificada.
         guard let id = selectedID, selected?.isBooted == true else { return }
         Task {
-            if let active = try? await Simctl.hasStatusBarOverride(id), selectedID == id { cleanStatusBar = active }
+            if let active = try? await Simctl.hasStatusBarOverride(id), selectedID == id { statusBarChanged = active }
         }
     }
 
@@ -188,14 +192,26 @@ final class AppModel {
 
     // MARK: - Captura
 
-    func setCleanStatusBar(_ enabled: Bool) {
-        cleanStatusBar = enabled
-        perform { try await Simctl.setCleanStatusBar($0, enabled) }
+    /// Con `nil`, la barra vuelve a la normalidad.
+    func setStatusBar(_ bar: StatusBar?) {
+        perform { id in
+            try await Simctl.setStatusBar(id, bar)
+            if self.selectedID == id { self.statusBarChanged = bar != nil }
+        }
+    }
+
+    /// Un botón no quita el foco al campo: sin esto, un número recién escrito no contaría.
+    static func finishTyping() { NSApp.windows.forEach { $0.makeFirstResponder(nil) } }
+
+    func applyCustomStatusBar() {
+        Self.finishTyping()
+        UserDefaults.standard.set(try? JSONEncoder().encode(statusBar), forKey: "statusBar")
+        setStatusBar(statusBar)
     }
 
     func setAppearance(dark: Bool) { perform { try await Simctl.setAppearance($0, dark: dark) } }
 
-    private func newFile(_ ext: String) throws -> URL {
+    func newFile(_ ext: String) throws -> URL {
         let folder = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("CuySim")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

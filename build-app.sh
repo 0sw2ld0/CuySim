@@ -3,7 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-DESTINO="CuySim.app"
+# Otra carpeta: DESTINO=dist/CuySim.app ./build-app.sh
+DESTINO="${DESTINO:-CuySim.app}"
+mkdir -p "$(dirname "$DESTINO")"
 # Se ensambla aparte y se cambia al final: así no se toca una CuySim abierta hasta tener la nueva lista.
 TEMPORAL="$(mktemp -d)"
 APP="$TEMPORAL/CuySim.app"
@@ -20,6 +22,10 @@ BIN="$(swift build -c release "${ARCOS[@]}" --show-bin-path)"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources"/{es,en}.lproj
 cp "$BIN/CuySimApp" "$APP/Contents/MacOS/CuySim"
 cp "$BIN/cuysim-cli" "$APP/Contents/Helpers/cuysim"
+cp LICENSE "$APP/Contents/Resources/"
+
+# Sin símbolos de depuración: guardan las rutas del Mac donde se compiló.
+strip -S -x "$APP/Contents/MacOS/CuySim" "$APP/Contents/Helpers/cuysim"
 
 ICONOS="$TEMPORAL/AppIcon.iconset"
 swift tools/crear-icono.swift Design/icono-cuy.webp "$ICONOS"
@@ -47,7 +53,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Firma ad hoc por defecto: vale para este Mac. Para distribuir: IDENTIDAD="Developer ID Application: …"
+# Firma ad hoc por defecto: vale para este Mac. Para distribuir: ./crear-descarga.sh
 if [ -n "${IDENTIDAD:-}" ]; then
   FIRMA=(--force --options runtime --timestamp --sign "$IDENTIDAD")
 else
