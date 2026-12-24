@@ -10,6 +10,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// cada paso y cualquier fallo devuelve NULL: quien llama debe tener otra forma de ver la pantalla.
 IOSurfaceRef _Nullable CuyCopySimulatorSurface(NSString *udid, NSString *developerDir, NSString *_Nullable deviceSet) CF_RETURNS_RETAINED;
 
+/// Cambia el teclado del simulador, como «Use the Same Keyboard Language as macOS» en el Simulador.
+/// Vale un idioma, como «es», o una variante, como «es_419». NO si está apagado o este Xcode no lo permite.
+BOOL CuySetSimulatorKeyboard(NSString *udid, NSString *developerDir, NSString *_Nullable deviceSet, NSString *keyboard);
+
 typedef NS_ENUM(NSUInteger, CuyTouchPhase) { CuyTouchPhaseDown = 1, CuyTouchPhaseUp = 2, CuyTouchPhaseMove = 6 };
 
 /// Borde físico donde empieza un gesto del sistema, como volver al inicio.
@@ -33,9 +37,6 @@ typedef NS_ENUM(uint32_t, CuyButton) { CuyButtonHome = 0, CuyButtonLock = 1 };
 - (void)keyEvent:(id)event;
 /// NO si este Xcode no lo permite.
 - (BOOL)button:(CuyButton)button down:(BOOL)down;
-/// Cambia el teclado del simulador, como «Use the Same Keyboard Language as macOS» en el Simulador.
-/// Tarda hasta medio segundo en aplicarse.
-- (BOOL)setKeyboardLanguage:(NSString *)language;
 /// Código de la tecla según el estándar USB HID.
 - (void)key:(uint32_t)usage down:(BOOL)down;
 @end

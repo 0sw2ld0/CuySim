@@ -98,15 +98,24 @@ final class AppModel {
     var matchesKeyboard = UserDefaults.standard.object(forKey: "matchKeyboard") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(matchesKeyboard, forKey: "matchKeyboard")
-            if !matchesKeyboard { restoreKeyboard() }
+            if !matchesKeyboard { restoreKeyboards() }
         }
     }
-    /// Simulador e idioma ya igualados.
-    @ObservationIgnored private var matchedKeyboard: String?
+    /// Idioma que puso CuySim en cada simulador desde que se abrió.
+    @ObservationIgnored private var matchedKeyboards: [String: String] = [:]
     @ObservationIgnored private var keyboardChange: Task<Void, Never>?
     @ObservationIgnored private var keyboardChanges = 0
-    /// Idioma que tenía el teclado de cada simulador antes de cambiarlo.
-    @ObservationIgnored private var originalKeyboards: [String: String] = [:]
+    /// Teclado que tenía cada simulador antes de cambiarlo. En disco, por si CuySim se cierra de golpe.
+    @ObservationIgnored private var keyboardNotes = AppModel.savedKeyboardNotes() {
+        didSet {
+            guard keyboardNotes != oldValue else { return }
+            UserDefaults.standard.set(try? JSONEncoder().encode(keyboardNotes), forKey: "keyboardNotes")
+            UserDefaults.standard.synchronize()
+        }
+    }
+    /// Ya intentados desde que se encendieron. Si uno falla, se repite al cabo de un rato.
+    @ObservationIgnored private var recoveredKeyboards: Set<String> = []
+    @ObservationIgnored private var quitting = false
     @ObservationIgnored private var changingAppearance = false
 
     var selected: Device? { devices.first { $0.udid == selectedID } }
@@ -163,7 +172,6 @@ final class AppModel {
         live = nil
         screenShape = nil
         input = nil
-        matchedKeyboard = nil
         hasScreen = false
     }
 
@@ -181,6 +189,7 @@ final class AppModel {
             }
         } catch { report(error) }
         if !loaded { loaded = true }
+        recoverKeyboards()
     }
 
     private func deviceChanged() {
@@ -341,8 +350,8 @@ final class AppModel {
     }
 
     private func needsKeyboardMatch(for id: String?) -> Bool {
-        guard matchesKeyboard, let id, id == selectedID, let language = MacKeyboard.language else { return false }
-        return matchedKeyboard != "\(id) \(language)"
+        guard matchesKeyboard, !quitting, let id, id == selectedID, let language = MacKeyboard.language else { return false }
+        return matchedKeyboards[id] != language
     }
 
     /// Sin esto, con el iPhone en español y el Mac en inglés, «@» sale como «"».
@@ -350,27 +359,110 @@ final class AppModel {
     func matchKeyboard(then type: @escaping @MainActor () async -> Void) {
         let id = selectedID
         changeKeyboard { [self] in
-            if needsKeyboardMatch(for: id), let id, let input, let language = MacKeyboard.language {
-                // iOS tarda en apuntar los cambios: la lectura solo vale la primera vez, y el idioma se pide siempre.
-                if originalKeyboards[id] == nil { originalKeyboards[id] = try? await Simctl.keyboardLanguage(id) }
-                _ = await input.setKeyboardLanguage(language)
+            if needsKeyboardMatch(for: id), let id, let device = selected, let language = MacKeyboard.language {
+                // Si no se sabe qué teclado tenía, no se cambia: no se podría devolver.
+                if let state = await Simctl.keyboardState(device, limit: .seconds(2)) {
+                    let previous = keyboardNotes[id]
+                    let plan = KeyboardNote.plan(language, over: state, previous: previous)
+                    // Antes de cambiarlo: si CuySim falla a mitad, el apunte ya está en disco.
+                    keyboardNotes[id] = plan.note
+                    switch await Simctl.setKeyboard(id, plan.keyboard) {
+                    case true?: try? await Task.sleep(for: .milliseconds(700))
+                    case false?: keyboardNotes[id] = previous
+                    case nil: break
+                    }
+                }
                 // Si este Xcode no lo permite, no se insiste con cada tecla.
-                if selectedID == id { matchedKeyboard = "\(id) \(language)" }
+                matchedKeyboards[id] = language
             }
             await type()
         }
     }
 
-    private func restoreKeyboard() {
-        guard let id = selectedID else { return }
+    private static func savedKeyboardNotes() -> [String: KeyboardNote] {
+        UserDefaults.standard.data(forKey: "keyboardNotes").flatMap { try? JSONDecoder().decode([String: KeyboardNote].self, from: $0) } ?? [:]
+    }
+
+    /// Simuladores encendidos que siguen con el teclado que puso CuySim.
+    private var changedKeyboards: [String] {
+        devices.filter { $0.isBooted && keyboardNotes[$0.udid]?.isRestored == false }.map(\.udid)
+    }
+
+    private func restoreKeyboards() {
         changeKeyboard { [self] in
-            guard !matchesKeyboard, selectedID == id, let input, let original = originalKeyboards[id] else { return }
-            matchedKeyboard = nil
-            _ = await input.setKeyboardLanguage(original)
+            guard !matchesKeyboard else { return }
+            matchedKeyboards = [:]
+            await returnKeyboards(changedKeyboards)
         }
     }
 
-    /// De uno en uno: si apagas el interruptor a mitad de un cambio, el iPhone y `matchedKeyboard` no se contradicen.
+    /// Lo que quedó sin devolver porque CuySim se cerró de golpe o el simulador estaba apagado.
+    private func recoverKeyboards() {
+        for device in devices {
+            let id = device.udid
+            if !device.isBooted {
+                matchedKeyboards[id] = nil
+                recoveredKeyboards.remove(id)
+            } else if let note = keyboardNotes[id], matchedKeyboards[id] == nil, recoveredKeyboards.insert(id).inserted {
+                Task {
+                    // Ya devuelto: solo falta borrar el apunte, y eso no hace esperar a lo que escribas.
+                    if note.isRestored { return await forgetSettled([id]) }
+                    // Recién encendido, iOS aún no atiende el cambio.
+                    guard (try? await Simctl.waitUntilReady(id)) != nil else { return }
+                    changeKeyboard { [self] in
+                        if matchedKeyboards[id] == nil { await returnKeyboards([id]) }
+                        guard keyboardNotes[id]?.isRestored == false else { return }
+                        Task {
+                            try? await Task.sleep(for: .seconds(30))
+                            recoveredKeyboards.remove(id)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Si uno no responde, su apunte se queda para la próxima vez.
+    private func returnKeyboards(_ ids: [String]) async {
+        await updateNotes(ids) { id, note, state in
+            // Elegiste otro teclado en el iPhone: se respeta.
+            if note.isSuperseded(by: state) { return nil }
+            return await Simctl.setKeyboard(id, note.original) == true ? note.restored() : note
+        }
+        // Al salir no se espera: el apunte ya consta como devuelto y se borra la próxima vez.
+        guard !quitting else { return }
+        // El cambio tarda en aplicarse: lo que escribas mientras tanto espera.
+        try? await Task.sleep(for: .milliseconds(700))
+        // iOS lo apunta unos segundos después.
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            await forgetSettled(ids)
+        }
+    }
+
+    private func forgetSettled(_ ids: [String]) async {
+        await updateNotes(ids) { _, note, state in note.isSettled(by: state) ? nil : note }
+    }
+
+    private func updateNotes(_ ids: [String], _ update: @escaping @Sendable (String, KeyboardNote, KeyboardState) async -> KeyboardNote?) async {
+        let notes = keyboardNotes, quitting = quitting
+        await withTaskGroup(of: (String, KeyboardNote?)?.self) { group in
+            for device in devices where ids.contains(device.udid) {
+                let id = device.udid
+                guard let note = notes[id] else { continue }
+                group.addTask {
+                    guard let state = await Simctl.keyboardState(device, limit: .seconds(quitting ? 1 : 5)) else { return nil }
+                    return (id, await update(id, note, state))
+                }
+            }
+            for await result in group {
+                // Mientras tanto pudiste escribir otra vez: ese apunte es más nuevo.
+                if let (id, note) = result, keyboardNotes[id] == notes[id] { keyboardNotes[id] = note }
+            }
+        }
+    }
+
+    /// De uno en uno: si apagas el interruptor a mitad de un cambio, el iPhone y `matchedKeyboards` no se contradicen.
     private func changeKeyboard(_ change: @escaping @MainActor () async -> Void) {
         let previous = keyboardChange
         keyboardChanges += 1
@@ -381,7 +473,28 @@ final class AppModel {
         }
     }
 
-    func finishBeforeQuitting() { recorder?.stopBlocking() }
+    // MARK: - Salir
+
+    /// Cierra el video y devuelve los teclados. `done` se llama siempre, como mucho en `limit` segundos.
+    /// `false` si no hay nada que esperar.
+    func finishBeforeQuitting(limit: TimeInterval = 2.5, done: @escaping @MainActor () -> Void) -> Bool {
+        stopRecordingNow()
+        guard !quitting else { return true }
+        guard keyboardChanges > 0 || !changedKeyboards.isEmpty else { return false }
+        quitting = true
+        var finished = false
+        let finish: @MainActor () -> Void = {
+            if !finished { finished = true; done() }
+        }
+        changeKeyboard { [self] in
+            await returnKeyboards(changedKeyboards)
+            finish()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + limit) { MainActor.assumeIsolated(finish) }
+        return true
+    }
+
+    func stopRecordingNow() { recorder?.stopBlocking() }
 
     func copyLast() {
         guard let lastFile else { return }

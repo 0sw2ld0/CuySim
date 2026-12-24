@@ -3,6 +3,7 @@ import SwiftUI
 
 @main
 struct CuySimApp: App {
+    @NSApplicationDelegateAdaptor private var delegate: AppDelegate
     @State private var model = AppModel()
 
     init() {
@@ -17,9 +18,7 @@ struct CuySimApp: App {
             ContentView()
                 .environment(model)
                 .frame(minWidth: 860, minHeight: 640)
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
-                    model.finishBeforeQuitting()
-                }
+                .onAppear { delegate.model = model }
         }
         .defaultSize(width: 980, height: 780)
         .commands {
@@ -39,4 +38,17 @@ struct CuySimApp: App {
         }
         .defaultSize(width: 860, height: 520)
     }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    var model: AppModel?
+
+    /// Salir espera a que cada simulador recupere su teclado, con un tope corto.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let waits = model?.finishBeforeQuitting { sender.reply(toApplicationShouldTerminate: true) } ?? false
+        return waits ? .terminateLater : .terminateNow
+    }
+
+    func applicationWillTerminate(_ notification: Notification) { model?.stopRecordingNow() }
 }

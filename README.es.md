@@ -6,18 +6,18 @@ App de Mac, gratuita y de código abierto, para acompañar al simulador de iOS: 
 
 ![CuySim mostrando un simulador, con la pestaña Captura abierta](docs/images/es-captura.webp)
 
-> **Versión 0.1.2, de prueba.** Comprobada con macOS 26.5 y Xcode 26.5. Con Xcode 27 y Device Hub todavía no se ha probado.
+> **Versión 0.1.3, de prueba.** Comprobada con macOS 26.5 y Xcode 26.5. Con Xcode 27 y Device Hub todavía no se ha probado.
 
 ## Instalar
 
-1. Descarga `CuySim-0.1.2.dmg` desde [Releases](https://github.com/0sw2ld0/CuySim/releases).
+1. Descarga `CuySim-0.1.3.dmg` desde [Releases](https://github.com/0sw2ld0/CuySim/releases).
 2. Ábrelo y arrastra CuySim a Aplicaciones.
 3. Ten instalado Xcode, con al menos un simulador de iOS.
 
 La app está firmada y notarizada por Apple, y funciona en Mac con chip de Apple o Intel. Pide macOS 14 o posterior. Para comprobar la descarga, compara su huella con la que aparece en la página de la versión:
 
 ```bash
-shasum -a 256 ~/Downloads/CuySim-0.1.2.dmg
+shasum -a 256 ~/Downloads/CuySim-0.1.3.dmg
 ```
 
 También puedes [compilarla tú](#compilar).
@@ -72,7 +72,7 @@ También puedes [compilarla tú](#compilar).
 **Usar el iPhone desde CuySim**
 - Haz clic para tocar, arrastra para deslizar y escribe con tu teclado, sin ir al Simulador.
 - ⌘V pega en el iPhone el texto de tu Mac.
-- Al escribir, el teclado del iPhone pasa al idioma del teclado de tu Mac, para que los símbolos salgan como en tus teclas. Si apagas «Escribir con el teclado del Mac», en Captura, vuelve al suyo.
+- Al escribir, el teclado del iPhone pasa al idioma del teclado de tu Mac, para que los símbolos salgan como en tus teclas. Vuelve al suyo cuando cierras CuySim o apagas «Escribir con el teclado del Mac», en Captura.
 - Desplázate con la rueda o el trackpad. Para acercar o alejar, pellizca en el trackpad o arrastra con ⌥: dos círculos muestran los dedos.
 - Empieza en el borde de la pantalla para ir al inicio, volver atrás o abrir las notificaciones y el Centro de control.
 - No funciona en Medir, ni en Comparar con un diseño cargado: ahí el ratón hace otra cosa.

@@ -6,18 +6,18 @@ A free, open-source Mac companion for the iOS Simulator: framed screenshots, des
 
 ![CuySim showing a simulator, with the Capture tab open](docs/images/en-capture.webp)
 
-> **Version 0.1.2, early release.** Checked with macOS 26.5 and Xcode 26.5. It has not been tested with Xcode 27 and Device Hub yet.
+> **Version 0.1.3, early release.** Checked with macOS 26.5 and Xcode 26.5. It has not been tested with Xcode 27 and Device Hub yet.
 
 ## Install
 
-1. Download `CuySim-0.1.2.dmg` from [Releases](https://github.com/0sw2ld0/CuySim/releases).
+1. Download `CuySim-0.1.3.dmg` from [Releases](https://github.com/0sw2ld0/CuySim/releases).
 2. Open it and drag CuySim to Applications.
 3. Have Xcode installed, with at least one iOS simulator.
 
 The app is signed and notarized by Apple, and runs on Apple silicon and Intel Macs. It needs macOS 14 or later. To check your download, compare its fingerprint with the one on the release page:
 
 ```bash
-shasum -a 256 ~/Downloads/CuySim-0.1.2.dmg
+shasum -a 256 ~/Downloads/CuySim-0.1.3.dmg
 ```
 
 You can also [build it yourself](#build).
@@ -71,7 +71,7 @@ You can also [build it yourself](#build).
 **Use the iPhone from CuySim**
 - Click to tap, drag to swipe and type with your keyboard, without going to the Simulator.
 - ⌘V pastes your Mac’s text into the iPhone.
-- When you type, the iPhone’s keyboard switches to your Mac’s keyboard language, so symbols match your keys. Turn it off in Capture with “Type with the Mac’s keyboard”, and it goes back to its own.
+- When you type, the iPhone’s keyboard switches to your Mac’s keyboard language, so symbols match your keys. It goes back to its own when you quit CuySim or turn off “Type with the Mac’s keyboard” in Capture.
 - Scroll with the wheel or the trackpad. Pinch on the trackpad, or hold ⌥ and drag, to zoom: two circles show your fingers.
 - Start at the edge of the screen to go home, go back, or open notifications and Control Center.
 - It doesn’t work in Measure, or in Compare while a design is loaded: there, the mouse has another job.

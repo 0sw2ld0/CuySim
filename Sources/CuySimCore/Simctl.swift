@@ -8,6 +8,8 @@ public struct Device: Identifiable, Hashable, Sendable {
     /// Modelo, como com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro.
     public let type: String?
     public let isBooted: Bool
+    /// Carpeta con sus archivos.
+    public var dataPath: String?
     public var id: String { udid }
 }
 
@@ -93,14 +95,14 @@ public enum Simctl {
 
     static func parseDevices(_ data: Data) throws -> [Device] {
         struct Listing: Decodable {
-            struct Entry: Decodable { let udid: String; let name: String; let state: String; let deviceTypeIdentifier: String? }
+            struct Entry: Decodable { let udid: String; let name: String; let state: String; let deviceTypeIdentifier: String?; let dataPath: String? }
             let devices: [String: [Entry]]
         }
         return try JSONDecoder().decode(Listing.self, from: data).devices
             .flatMap { key, entries in
                 entries.map {
                     Device(udid: $0.udid, name: $0.name, runtime: runtimeName(key), type: $0.deviceTypeIdentifier,
-                           isBooted: $0.state == "Booted")
+                           isBooted: $0.state == "Booted", dataPath: $0.dataPath)
                 }
             }
             .sorted {
@@ -118,6 +120,10 @@ public enum Simctl {
 
     public static func boot(_ udid: String) async throws {
         try await run(["boot", udid])
+        try await waitUntilReady(udid)
+    }
+
+    public static func waitUntilReady(_ udid: String) async throws {
         try await run(["bootstatus", udid])
     }
 

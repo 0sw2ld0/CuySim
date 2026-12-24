@@ -60,6 +60,18 @@ IOSurfaceRef CuyCopySimulatorSurface(NSString *udid, NSString *developerDir, NSS
     return NULL;
 }
 
+BOOL CuySetSimulatorKeyboard(NSString *udid, NSString *developerDir, NSString *deviceSet, NSString *keyboard) {
+    SEL selector = NSSelectorFromString(@"setKeyboardLanguage:error:");
+    @try {
+        id device = FindDevice(udid, developerDir, deviceSet);
+        return [device respondsToSelector:selector]
+            && ((BOOL (*)(id, SEL, NSString *, NSError **))objc_msgSend)(device, selector, keyboard, NULL);
+    } @catch (NSException *exception) {
+        NSLog(@"CuySim: CoreSimulator: %@", exception.reason);
+        return NO;
+    }
+}
+
 // Funciones de SimulatorKit que preparan cada mensaje. El que recibe el mensaje lo libera.
 typedef struct Message Message;
 typedef Message *(*TouchMessage)(const CGPoint *first, const CGPoint *second, uint32_t target,
@@ -69,7 +81,6 @@ typedef Message *(*KeyEventMessage)(id event);
 typedef Message *(*ButtonMessage)(uint32_t button, uint32_t operation, uint32_t target);
 
 @implementation CuySimulatorInput {
-    id _device;
     id _client;
     TouchMessage _touch;
     KeyMessage _key;
@@ -83,7 +94,6 @@ typedef Message *(*ButtonMessage)(uint32_t button, uint32_t operation, uint32_t 
                       @"Library/PrivateFrameworks/SimulatorKit.framework/SimulatorKit"];
     @try {
         id device = FindDevice(udid, developerDir, deviceSet);
-        _device = device;
         void *kit = device ? dlopen(path.fileSystemRepresentation, RTLD_NOW) : NULL;
         if (!kit) return nil;
         _touch = (TouchMessage)dlsym(kit, "IndigoHIDMessageForMouseNSEvent");
@@ -129,17 +139,6 @@ typedef Message *(*ButtonMessage)(uint32_t button, uint32_t operation, uint32_t 
     // 0x33 son los botones físicos.
     [self send:_button(button, down ? 1 : 2, 0x33)];
     return YES;
-}
-
-- (BOOL)setKeyboardLanguage:(NSString *)language {
-    SEL selector = NSSelectorFromString(@"setKeyboardLanguage:error:");
-    @try {
-        return [_device respondsToSelector:selector]
-            && ((BOOL (*)(id, SEL, NSString *, NSError **))objc_msgSend)(_device, selector, language, NULL);
-    } @catch (NSException *exception) {
-        NSLog(@"CuySim: CoreSimulator: %@", exception.reason);
-        return NO;
-    }
 }
 
 - (void)key:(uint32_t)usage down:(BOOL)down { [self send:_key(usage, down ? 1 : 2)]; }
