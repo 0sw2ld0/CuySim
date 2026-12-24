@@ -12,6 +12,7 @@ extension AppModel {
                 await refreshApps()
                 if let size = try? await Simctl.textSize(id), selectedID == id, size != textSize { textSize = size }
                 if let on = try? await Simctl.increasesContrast(id), selectedID == id, on != highContrast { highContrast = on }
+                await refreshTools(id)
             }
             try? await Task.sleep(for: .seconds(4))
         }
@@ -37,7 +38,7 @@ extension AppModel {
         }
     }
 
-    private func act(_ done: String, _ action: @escaping (String) async throws -> Void) {
+    func act(_ done: String, _ action: @escaping (String) async throws -> Void) {
         perform { id in
             try await action(id)
             self.notice = done
@@ -119,6 +120,7 @@ struct AppPanel: View {
     @Environment(\.openWindow) private var openWindow
     /// El simulador se fija al pedir la confirmación: no cambia aunque elijas otro.
     @State private var keychainDevice: Device?
+    @State private var removedApp: InstalledApp?
 
     var body: some View {
         @Bindable var model = model
@@ -139,8 +141,17 @@ struct AppPanel: View {
                             Button(L("Datos guardados…", "Saved Data…")) { openWindow(id: DefaultsWindow.id) }
                                 .help(L("Ver y cambiar sus UserDefaults", "View and change its UserDefaults"))
                         }
+                        HStack {
+                            Button(L("Ver su carpeta", "Show Its Folder")) { model.showDataFolder() }
+                                .help(L("Abre en Finder los archivos que guarda la app", "Opens the files the app stores in Finder"))
+                            Button(L("Desinstalar…", "Uninstall…"), role: .destructive) {
+                                if let app = model.targetApp, let device = model.selected { removedApp = .init(app: app, device: device) }
+                            }
+                        }
+                        .disabled(model.targetApp == nil)
                     }
                 }
+                RelaunchSection()
                 Section {
                     if model.pushUsesJSON {
                         TextEditor(text: $model.pushJSON)
@@ -186,7 +197,7 @@ struct AppPanel: View {
                     footnote(L("iOS puede cerrar la app al cambiarlos. Apple no permite cambiar aquí la cámara ni las notificaciones.",
                                "iOS may close the app when they change. Apple doesn’t allow changing camera or notifications here."))
                 }
-                Section(L("Texto y contraste", "Text and Contrast")) {
+                Section(L("Texto y accesibilidad", "Text and Accessibility")) {
                     let sizes = TextSize.allCases
                     LabeledContent(L("Tamaño del texto", "Text size")) { Text(model.textSize.label) }
                     Slider(value: Binding(
@@ -197,6 +208,12 @@ struct AppPanel: View {
                     .accessibilityLabel(L("Tamaño del texto", "Text size"))
                     Toggle(L("Aumentar contraste", "Increase contrast"), isOn: Binding(
                         get: { model.highContrast }, set: { model.setHighContrast($0) }))
+                    AccessibilityToggles()
+                }
+                Section(L("Animaciones", "Animations")) {
+                    Toggle(L("Animaciones lentas", "Slow animations"), isOn: Binding(
+                        get: { model.slowAnimations }, set: { model.setSlowAnimations($0) }))
+                    footnote(L("Van unas 10 veces más despacio, para ver cada paso.", "They run about 10 times slower, so you can see every step."))
                 }
                 Section(L("Fotos y contactos", "Photos and Contacts")) {
                     Button(L("Añadir archivos…", "Add Files…")) { model.chooseMedia() }
@@ -233,6 +250,17 @@ struct AppPanel: View {
         } message: { _ in
             Text(L("Afecta a todas las apps de este simulador: tendrás que volver a iniciar sesión en ellas. No se puede deshacer.",
                    "It affects every app on this simulator: you’ll have to sign in again. This can’t be undone."))
+        }
+        .confirmationDialog(
+            L("¿Desinstalar «\(removedApp?.app.name ?? "")»?", "Uninstall “\(removedApp?.app.name ?? "")”?"),
+            isPresented: Binding(get: { removedApp != nil }, set: { if !$0 { removedApp = nil } }),
+            presenting: removedApp
+        ) { app in
+            Button(L("Desinstalar", "Uninstall"), role: .destructive) { model.uninstall(app) }
+            Button(L("Cancelar", "Cancel"), role: .cancel) {}
+        } message: { app in
+            Text(L("Se borrará de «\(app.device.name)» con todos sus datos. No se puede deshacer.",
+                   "It will be removed from “\(app.device.name)” with all its data. This can’t be undone."))
         }
     }
 

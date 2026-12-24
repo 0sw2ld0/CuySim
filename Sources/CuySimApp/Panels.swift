@@ -45,6 +45,9 @@ struct CapturePanel: View {
                         Text(L("Oscura", "Dark")).tag(Bool?.some(true))
                     }
                     .pickerStyle(.segmented)
+                    Toggle(L("Escribir con el teclado del Mac", "Type with the Mac’s keyboard"), isOn: $model.matchesKeyboard)
+                        .help(L("Al escribir en el iPhone, su teclado pasa al idioma del teclado del Mac. Así los símbolos salen como en tus teclas.",
+                                "When you type on the iPhone, its keyboard switches to your Mac’s keyboard language, so symbols match your keys."))
                 }
                 if let file = model.lastFile { LastCapture(file: file) }
             }

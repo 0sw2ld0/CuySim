@@ -26,5 +26,15 @@ final class TouchInputTests: XCTestCase {
         }
     }
 
+    func testReadsKeyboardLanguage() throws {
+        func language(_ keyboards: [String]?) throws -> String? {
+            let values = keyboards.map { ["KeyboardsCurrentAndNext": $0] } ?? [:]
+            return try Simctl.parseKeyboardLanguage(PropertyListSerialization.data(fromPropertyList: values, format: .xml, options: 0))
+        }
+        XCTAssertEqual(try language(["es_419@sw=QWERTY-Spanish;hw=Automatic", "en_US@sw=QWERTY;hw=Automatic"]), "es")
+        XCTAssertEqual(try language(["emoji@sw=Emoji", "en_US@sw=QWERTY;hw=Automatic"]), "en")
+        XCTAssertNil(try language(nil))
+    }
+
     @MainActor func testUnknownSimulatorHasNoInput() { XCTAssertNil(TouchInput("no-existe")) }
 }

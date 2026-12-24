@@ -17,6 +17,8 @@ typedef NS_ENUM(NSUInteger, CuyScreenEdge) {
     CuyScreenEdgeNone = 0, CuyScreenEdgeTop = 1, CuyScreenEdgeLeft = 2, CuyScreenEdgeBottom = 3, CuyScreenEdgeRight = 4
 };
 
+typedef NS_ENUM(uint32_t, CuyButton) { CuyButtonHome = 0, CuyButtonLock = 1 };
+
 /// Envía toques y teclas al simulador con SimulatorKit, que viene con Xcode y tampoco está documentado.
 /// Si algo falta, no se crea.
 @interface CuySimulatorInput : NSObject
@@ -29,6 +31,11 @@ typedef NS_ENUM(NSUInteger, CuyScreenEdge) {
 - (void)pinch:(CuyTouchPhase)phase first:(CGPoint)first second:(CGPoint)second;
 /// Un NSEvent de tecla, pulsada o soltada.
 - (void)keyEvent:(id)event;
+/// NO si este Xcode no lo permite.
+- (BOOL)button:(CuyButton)button down:(BOOL)down;
+/// Cambia el teclado del simulador, como «Use the Same Keyboard Language as macOS» en el Simulador.
+/// Tarda hasta medio segundo en aplicarse.
+- (BOOL)setKeyboardLanguage:(NSString *)language;
 /// Código de la tecla según el estándar USB HID.
 - (void)key:(uint32_t)usage down:(BOOL)down;
 @end

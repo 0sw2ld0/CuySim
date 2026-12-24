@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import CuySimCore
 import SwiftUI
 
@@ -7,6 +8,9 @@ struct TouchPad: NSViewRepresentable {
     let input: TouchInput
     /// Avisa de cada toque, para dibujarlos en el video.
     let onTouch: (TouchInput.Phase, CGPoint, TimeInterval) -> Void
+    let onPaste: (String) -> Void
+    let needsKeyboardMatch: () -> Bool
+    let matchKeyboard: (_ then: @escaping @MainActor () async -> Void) -> Void
 
     func makeNSView(context: Context) -> PadView { PadView() }
 
@@ -14,6 +18,9 @@ struct TouchPad: NSViewRepresentable {
         if view.input !== input { view.release() }
         view.input = input
         view.onTouch = onTouch
+        view.onPaste = onPaste
+        view.needsKeyboardMatch = needsKeyboardMatch
+        view.matchKeyboard = matchKeyboard
     }
 
     static func dismantleNSView(_ view: PadView, coordinator: ()) { view.release() }
@@ -21,6 +28,9 @@ struct TouchPad: NSViewRepresentable {
     final class PadView: NSView {
         var input: TouchInput?
         var onTouch: ((TouchInput.Phase, CGPoint, TimeInterval) -> Void)?
+        var onPaste: ((String) -> Void)?
+        var needsKeyboardMatch: () -> Bool = { false }
+        var matchKeyboard: (_ then: @escaping @MainActor () async -> Void) -> Void = { _ in }
         /// Dónde está apoyado el dedo.
         private var finger: CGPoint?
         /// Hacia dónde va. SimulatorKit descarta los movimientos con menos de 16 ms entre sí, así que
@@ -39,6 +49,10 @@ struct TouchPad: NSViewRepresentable {
         private var scrollEnd: DispatchWorkItem?
         private var keys: [UInt16: NSEvent] = [:]
         private var modifiers: Set<UInt32> = []
+        /// Teclas que esperan a que el iPhone cambie de idioma. `nil` si no hay que esperar.
+        private var waiting: [NSEvent]?
+        /// Te fuiste a otro control durante la espera: ya no llegará el aviso de tecla soltada.
+        private var leftWhileWaiting = false
 
         override var isFlipped: Bool { true }
         override var acceptsFirstResponder: Bool { true }
@@ -81,15 +95,20 @@ struct TouchPad: NSViewRepresentable {
         override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
 
         /// Suelta todo: nada debe quedar pulsado en el simulador si esta vista deja de recibir eventos.
-        func release() {
+        func release(droppingKeys: Bool = true) {
             endScroll()
             if let finger { send(.up, finger) }
             endPinch()
             pace?.invalidate()
             pace = nil
+            if waiting != nil {
+                leftWhileWaiting = true
+                // Lo que ya escribiste se envía entero; `sendWaiting` suelta las teclas al acabar.
+                guard droppingKeys else { return }
+                waiting = []
+            }
             releaseKeys()
-            for usage in modifiers { input?.key(usage, down: false) }
-            modifiers = []
+            match([])
         }
 
         private func releaseKeys() {
@@ -248,19 +267,57 @@ struct TouchPad: NSViewRepresentable {
         override func keyDown(with event: NSEvent) {
             // iOS repite la tecla por su cuenta mientras siga pulsada.
             guard !event.isARepeat, !event.modifierFlags.contains(.command) else { return }
+            if waiting != nil {
+                leftWhileWaiting = false
+                waiting?.append(event)
+            } else if needsKeyboardMatch() { wait(from: event) } else { press(event) }
+        }
+
+        private func press(_ event: NSEvent) {
             match(event.modifierFlags)
             keys[event.keyCode] = event
             input?.key(event)
         }
 
+        /// Guarda lo que escribas mientras cambia el idioma y lo envía después, en orden.
+        private func wait(from event: NSEvent) {
+            waiting = [event]
+            leftWhileWaiting = false
+            // El iPhone olvida las que estaban pulsadas al cambiar de idioma: se pulsan otra vez con cada tecla.
+            match([])
+            matchKeyboard { [weak self] in await self?.sendWaiting() }
+        }
+
+        private func sendWaiting() async {
+            while let next = waiting?.first {
+                waiting?.removeFirst()
+                if next.type == .keyDown { press(next) } else { lift(next) }
+                try? await Task.sleep(for: .milliseconds(12))
+            }
+            waiting = nil
+            if leftWhileWaiting { releaseKeys() }
+            match(leftWhileWaiting ? [] : NSEvent.modifierFlags)
+        }
+
         override func keyUp(with event: NSEvent) {
+            if waiting != nil { waiting?.append(event) } else { lift(event) }
+        }
+
+        private func lift(_ event: NSEvent) {
             if keys.removeValue(forKey: event.keyCode) != nil { input?.key(event) }
+        }
+
+        /// ⌘V: el menú Editar llama aquí cuando el teclado es del iPhone.
+        @objc func paste(_ sender: Any?) {
+            if let text = NSPasteboard.general.string(forType: .string) { onPaste?(text) }
         }
 
         /// Las teclas ⇧, ⌃ y ⌥ de la izquierda. ⌘ no se envía: sus atajos son los de CuySim.
         override func flagsChanged(with event: NSEvent) {
             // Con ⌘ pulsada, macOS no avisa de que se soltó otra tecla.
             if event.modifierFlags.contains(.command) { releaseKeys() }
+            // Cada tecla que espera ya lleva su ⇧.
+            guard waiting == nil else { return }
             match(event.modifierFlags)
         }
 
@@ -275,7 +332,7 @@ struct TouchPad: NSViewRepresentable {
         }
 
         override func resignFirstResponder() -> Bool {
-            release()
+            release(droppingKeys: false)
             return true
         }
 
@@ -296,7 +353,7 @@ struct TouchPad: NSViewRepresentable {
         }
 
         @objc private func windowLeft() {
-            release()
+            release(droppingKeys: false)
             showDots(nil)
         }
 
@@ -322,5 +379,15 @@ struct TouchPad: NSViewRepresentable {
             super.setFrameSize(size)
             layer?.cornerRadius = size.width / 2
         }
+    }
+}
+
+enum MacKeyboard {
+    /// Idioma del teclado que usas ahora en el Mac, como «en» o «es».
+    @MainActor static var language: String? {
+        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let property = TISGetInputSourceProperty(source, kTISPropertyInputSourceLanguages) else { return nil }
+        let languages = Unmanaged<CFArray>.fromOpaque(property).takeUnretainedValue() as? [String]
+        return languages?.first.map { String($0.prefix { $0.isLetter }) }
     }
 }

@@ -21,10 +21,10 @@ public struct SimctlError: LocalizedError {
 /// interfaz pública de Apple: así no depende de la ventana de Simulator.app ni de Device Hub.
 public enum Simctl {
     @discardableResult
-    public static func run(_ arguments: [String]) async throws -> Data {
+    public static func run(_ arguments: [String], environment: [String: String] = [:], input: Data? = nil) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(with: Result { try runBlocking(arguments) })
+                continuation.resume(with: Result { try runBlocking(arguments, environment, input) })
             }
         }
     }
@@ -44,21 +44,30 @@ public enum Simctl {
     /// Otro grupo de simuladores, para probar CuySim sin tocar los tuyos: `CUYSIM_DEVICE_SET=<carpeta>`.
     static let deviceSet: [String] = ProcessInfo.processInfo.environment["CUYSIM_DEVICE_SET"].map { ["--set", $0] } ?? []
 
-    private static func runBlocking(_ arguments: [String]) throws -> Data {
+    private static func runBlocking(_ arguments: [String], _ environment: [String: String], _ input: Data?) throws -> Data {
         let arguments = deviceSet + arguments
-        if let path, FileManager.default.isExecutableFile(atPath: path) { return try execute(path, arguments) }
-        return try execute("/usr/bin/xcrun", ["simctl"] + arguments)
+        if let path, FileManager.default.isExecutableFile(atPath: path) { return try execute(path, arguments, environment, input) }
+        return try execute("/usr/bin/xcrun", ["simctl"] + arguments, environment, input)
     }
 
-    private static func execute(_ executable: String, _ arguments: [String]) throws -> Data {
+    private static func execute(_ executable: String, _ arguments: [String], _ environment: [String: String] = [:],
+                                _ input: Data? = nil) throws -> Data {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
+        if !environment.isEmpty { process.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 } }
         let out = Pipe(), err = Pipe()
         process.standardOutput = out
         process.standardError = err
-        process.standardInput = FileHandle.nullDevice
+        let entry = input == nil ? nil : Pipe()
+        process.standardInput = entry ?? FileHandle.nullDevice
         try process.run()
+        if let input, let entry {
+            DispatchQueue.global().async {
+                try? entry.fileHandleForWriting.write(contentsOf: input)
+                try? entry.fileHandleForWriting.close()
+            }
+        }
 
         // Se leen a la vez: si uno de los dos tubos se llena, simctl se quedaría bloqueado.
         var errorData = Data()

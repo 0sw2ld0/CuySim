@@ -38,6 +38,16 @@ public final class TouchInput {
     /// Código USB HID.
     public func key(_ usage: UInt32, down: Bool) { input.key(usage, down: down) }
 
+    /// Cambia el idioma de teclado del simulador y espera a que se aplique.
+    public func setKeyboardLanguage(_ language: String) async -> Bool {
+        guard input.setKeyboardLanguage(language) else { return false }
+        try? await Task.sleep(for: .milliseconds(700))
+        return true
+    }
+
+    /// `false` si este Xcode no lo permite.
+    func button(home: Bool, down: Bool) -> Bool { input.button(home ? .home : .lock, down: down) }
+
     nonisolated public static func clamped(_ point: CGPoint) -> CGPoint {
         CGPoint(x: min(max(point.x, 0), 1), y: min(max(point.y, 0), 1))
     }
@@ -56,5 +66,20 @@ public final class TouchInput {
         if point.x < 0.03 { return .left }
         if point.x > 0.97 { return .right }
         return .none
+    }
+}
+
+extension Simctl {
+    /// Idioma del teclado que usa el simulador, como «es». `nil` si nunca se abrió un teclado.
+    public static func keyboardLanguage(_ udid: String) async throws -> String? {
+        try parseKeyboardLanguage(await run(["spawn", udid, "defaults", "export", "com.apple.keyboard.preferences", "-"]))
+    }
+
+    static func parseKeyboardLanguage(_ data: Data) throws -> String? {
+        let values = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        // El primero es el actual, como «es_419@sw=QWERTY-Spanish;hw=Automatic». El de emojis no es un idioma.
+        return (values?["KeyboardsCurrentAndNext"] as? [String])?
+            .first { !$0.hasPrefix("emoji") }
+            .map { String($0.prefix { $0.isLetter }) }
     }
 }

@@ -66,12 +66,15 @@ typedef Message *(*TouchMessage)(const CGPoint *first, const CGPoint *second, ui
                                  NSUInteger eventType, NSUInteger edge, CGSize screen);
 typedef Message *(*KeyMessage)(uint32_t usage, uint32_t operation);
 typedef Message *(*KeyEventMessage)(id event);
+typedef Message *(*ButtonMessage)(uint32_t button, uint32_t operation, uint32_t target);
 
 @implementation CuySimulatorInput {
+    id _device;
     id _client;
     TouchMessage _touch;
     KeyMessage _key;
     KeyEventMessage _keyEvent;
+    ButtonMessage _button;
 }
 
 - (nullable instancetype)initWithUDID:(NSString *)udid developerDir:(NSString *)developerDir deviceSet:(NSString *)deviceSet {
@@ -80,11 +83,13 @@ typedef Message *(*KeyEventMessage)(id event);
                       @"Library/PrivateFrameworks/SimulatorKit.framework/SimulatorKit"];
     @try {
         id device = FindDevice(udid, developerDir, deviceSet);
+        _device = device;
         void *kit = device ? dlopen(path.fileSystemRepresentation, RTLD_NOW) : NULL;
         if (!kit) return nil;
         _touch = (TouchMessage)dlsym(kit, "IndigoHIDMessageForMouseNSEvent");
         _key = (KeyMessage)dlsym(kit, "IndigoHIDMessageForKeyboardArbitrary");
         _keyEvent = (KeyEventMessage)dlsym(kit, "IndigoHIDMessageForKeyboardNSEvent");
+        _button = (ButtonMessage)dlsym(kit, "IndigoHIDMessageForButton");
         id client = [NSClassFromString(@"SimulatorKit.SimDeviceLegacyHIDClient") alloc];
         SEL start = NSSelectorFromString(@"initWithDevice:error:");
         if (!_touch || !_key || !_keyEvent || ![client respondsToSelector:start]
@@ -118,6 +123,24 @@ typedef Message *(*KeyEventMessage)(id event);
 }
 
 - (void)keyEvent:(id)event { [self send:_keyEvent(event)]; }
+
+- (BOOL)button:(CuyButton)button down:(BOOL)down {
+    if (!_button) return NO;
+    // 0x33 son los botones físicos.
+    [self send:_button(button, down ? 1 : 2, 0x33)];
+    return YES;
+}
+
+- (BOOL)setKeyboardLanguage:(NSString *)language {
+    SEL selector = NSSelectorFromString(@"setKeyboardLanguage:error:");
+    @try {
+        return [_device respondsToSelector:selector]
+            && ((BOOL (*)(id, SEL, NSString *, NSError **))objc_msgSend)(_device, selector, language, NULL);
+    } @catch (NSException *exception) {
+        NSLog(@"CuySim: CoreSimulator: %@", exception.reason);
+        return NO;
+    }
+}
 
 - (void)key:(uint32_t)usage down:(BOOL)down { [self send:_key(usage, down ? 1 : 2)]; }
 

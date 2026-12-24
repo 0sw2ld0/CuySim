@@ -85,8 +85,28 @@ final class AppModel {
     var permission = Permission.location
     var textSize = TextSize.large
     var highContrast = false
+    var accessibility: Set<AccessibilitySetting> = []
+    var slowAnimations = false
+    @ObservationIgnored var toolsVersion = 0
+    var launchLanguage = LaunchLanguage.simulator
+    var launchTimeZone: String?
+    /// Idiomas a los que está traducida la app elegida.
+    var appLanguages: [String] = []
     /// `nil` mientras no se sabe.
     var isDark: Bool?
+    /// Al escribir desde CuySim, el teclado del iPhone usa el idioma del teclado del Mac.
+    var matchesKeyboard = UserDefaults.standard.object(forKey: "matchKeyboard") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(matchesKeyboard, forKey: "matchKeyboard")
+            if !matchesKeyboard { restoreKeyboard() }
+        }
+    }
+    /// Simulador e idioma ya igualados.
+    @ObservationIgnored private var matchedKeyboard: String?
+    @ObservationIgnored private var keyboardChange: Task<Void, Never>?
+    @ObservationIgnored private var keyboardChanges = 0
+    /// Idioma que tenía el teclado de cada simulador antes de cambiarlo.
+    @ObservationIgnored private var originalKeyboards: [String: String] = [:]
     @ObservationIgnored private var changingAppearance = false
 
     var selected: Device? { devices.first { $0.udid == selectedID } }
@@ -143,6 +163,7 @@ final class AppModel {
         live = nil
         screenShape = nil
         input = nil
+        matchedKeyboard = nil
         hasScreen = false
     }
 
@@ -304,6 +325,60 @@ final class AppModel {
 
     func touched(_ phase: TouchInput.Phase, at point: CGPoint, time: TimeInterval) {
         touchMonitor?.add(phase, at: point, time: time)
+    }
+
+    func paste(_ text: String) {
+        guard let input else { return }
+        perform { try await input.type(text, on: $0) }
+    }
+
+    // MARK: - Teclado
+
+    /// Hay que llamar a `matchKeyboard` antes de enviar la siguiente tecla.
+    var needsKeyboardMatch: Bool {
+        if keyboardChanges > 0 { return true }
+        return needsKeyboardMatch(for: selectedID)
+    }
+
+    private func needsKeyboardMatch(for id: String?) -> Bool {
+        guard matchesKeyboard, let id, id == selectedID, let language = MacKeyboard.language else { return false }
+        return matchedKeyboard != "\(id) \(language)"
+    }
+
+    /// Sin esto, con el iPhone en español y el Mac en inglés, «@» sale como «"».
+    /// `type` envía lo que esperaba, antes de que empiece otro cambio.
+    func matchKeyboard(then type: @escaping @MainActor () async -> Void) {
+        let id = selectedID
+        changeKeyboard { [self] in
+            if needsKeyboardMatch(for: id), let id, let input, let language = MacKeyboard.language {
+                // iOS tarda en apuntar los cambios: la lectura solo vale la primera vez, y el idioma se pide siempre.
+                if originalKeyboards[id] == nil { originalKeyboards[id] = try? await Simctl.keyboardLanguage(id) }
+                _ = await input.setKeyboardLanguage(language)
+                // Si este Xcode no lo permite, no se insiste con cada tecla.
+                if selectedID == id { matchedKeyboard = "\(id) \(language)" }
+            }
+            await type()
+        }
+    }
+
+    private func restoreKeyboard() {
+        guard let id = selectedID else { return }
+        changeKeyboard { [self] in
+            guard !matchesKeyboard, selectedID == id, let input, let original = originalKeyboards[id] else { return }
+            matchedKeyboard = nil
+            _ = await input.setKeyboardLanguage(original)
+        }
+    }
+
+    /// De uno en uno: si apagas el interruptor a mitad de un cambio, el iPhone y `matchedKeyboard` no se contradicen.
+    private func changeKeyboard(_ change: @escaping @MainActor () async -> Void) {
+        let previous = keyboardChange
+        keyboardChanges += 1
+        keyboardChange = Task {
+            await previous?.value
+            await change()
+            keyboardChanges -= 1
+        }
     }
 
     func finishBeforeQuitting() { recorder?.stopBlocking() }

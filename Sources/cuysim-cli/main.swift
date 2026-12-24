@@ -7,6 +7,14 @@ cuysim: capturas, comparación y ubicación para el simulador de iOS
   cuysim list
   cuysim screenshot <archivo.png> [--frame transparent|white|black|gradient]
   cuysim compare <diseño.png> [--output <dif.png>] [--max <porcentaje>] [--ignore-top <porcentaje>]
+  cuysim tap <x> <y> [--hold <s>]
+  cuysim swipe <x1> <y1> <x2> <y2> [--seconds 0.3]
+  cuysim swipe up|down|left|right          Hacia dónde va el dedo
+  cuysim pinch <escala> [<x> <y>]          2 acerca al doble; 0.5 aleja a la mitad
+  cuysim type <texto>                      Escribe en el campo que tenga el cursor
+  cuysim press home|lock|return|delete|tab|escape|space|up|down|left|right
+                    --unit points|pixels|percent   En qué van las coordenadas. Por defecto, points
+
   cuysim location set <lat,lon>
   cuysim location route <ruta.gpx> [--speed <m/s>]
   cuysim location clear
@@ -16,6 +24,12 @@ cuysim: capturas, comparación y ubicación para el simulador de iOS
   cuysim open <enlace>
   cuysim permission <grant|revoke|reset> <permiso> <app>
   cuysim text-size [<tamaño>]
+  cuysim launch <app> [--language ja] [--timezone Asia/Tokyo] [--pseudo double|rtl]
+                    Reabre la app así, sin cambiar los ajustes del simulador
+  cuysim folder <app>           Carpeta donde la app guarda sus archivos
+  cuysim uninstall <app> --yes  Borra la app y todos sus datos. No se puede deshacer
+  cuysim accessibility [<ajuste> on|off]
+  cuysim slow-animations [on|off]
 
   cuysim defaults list <app> [--group <grupo>]
   cuysim defaults get <app> <clave>
@@ -36,6 +50,8 @@ cuysim: capturas, comparación y ubicación para el simulador de iOS
   --device <UDID>   Simulador que se usa. Por defecto, el primero encendido.
 
 <app> es el identificador que muestra cuysim apps, como com.ejemplo.miapp.
+Las coordenadas cuentan desde arriba a la izquierda, como en cuysim screenshot sin marco.
+type usa el portapapeles del simulador: reemplaza lo que hubiera.
 Lo que no indiques en status-bar set queda como en la barra limpia.
 Tras «--», nada se toma por una opción: cuysim defaults set <app> <clave> string -- --texto
 compare termina con código 2 si la diferencia supera --max (por defecto, 1).
@@ -51,7 +67,7 @@ struct Arguments {
     init(_ raw: [String]) throws {
         let known: Set = ["frame", "output", "max", "ignore-top", "speed", "device", "seconds", "mode", "group",
                           "time", "battery", "battery-state", "network", "wifi", "signal", "operator",
-                          "start", "end", "fps", "width"]
+                          "start", "end", "fps", "width", "language", "timezone", "pseudo", "hold", "unit"]
         var index = 0
         while index < raw.count {
             if raw[index] == "--" {
@@ -76,6 +92,14 @@ struct Arguments {
     func at(_ index: Int, _ name: String) throws -> String {
         guard positional.indices.contains(index) else { throw SimctlError("Falta \(name). Usa: cuysim help") }
         return positional[index]
+    }
+
+    func onOff(_ index: Int) throws -> Bool {
+        switch try at(index, "on u off") {
+        case "on": true
+        case "off": false
+        default: throw SimctlError("Usa on u off")
+        }
     }
 
     func number(_ name: String, default value: Double) throws -> Double {
@@ -147,6 +171,39 @@ func run() async throws -> Int32 {
             throw SimctlError("Tamaños: " + TextSize.allCases.map(\.rawValue).joined(separator: ", "))
         }
         try await Simctl.setTextSize(udid, size)
+    case "tap", "swipe", "pinch", "type", "press": try await touch(command, args, device)
+    case "launch":
+        var options = LaunchOptions(language: args.options["language"], timeZone: args.options["timezone"])
+        if let text = args.options["pseudo"] {
+            guard let pseudo = LaunchOptions.Pseudolanguage(rawValue: text) else { throw SimctlError("--pseudo admite double o rtl") }
+            options.pseudolanguage = pseudo
+        }
+        try await Simctl.relaunch(udid, args.at(1, "la app"), options)
+    case "folder": print(try await Simctl.dataFolder(udid, args.at(1, "la app")).path)
+    case "uninstall":
+        let app = try args.at(1, "la app")
+        guard args.confirmed else {
+            throw SimctlError("Esto borra \(app) de «\(device.name)» (\(udid)) con todos sus datos y no se puede deshacer. "
+                              + "Si estás de acuerdo, repite la orden con --yes")
+        }
+        try await Simctl.uninstall(udid, app)
+        print("\(app) desinstalada de «\(device.name)»")
+    case "accessibility":
+        guard args.positional.count > 1 else {
+            let active = try await Simctl.accessibility(udid)
+            for setting in AccessibilitySetting.allCases { print("\(active.contains(setting) ? "on " : "off")  \(setting.rawValue)") }
+            break
+        }
+        guard let setting = AccessibilitySetting(rawValue: args.positional[1]) else {
+            throw SimctlError("Ajustes: " + AccessibilitySetting.allCases.map(\.rawValue).joined(separator: ", "))
+        }
+        try await Simctl.setAccessibility(udid, setting, args.onOff(2))
+    case "slow-animations":
+        guard args.positional.count > 1 else {
+            print(try await Simctl.hasSlowAnimations(udid) ? "on" : "off")
+            break
+        }
+        try await Simctl.setSlowAnimations(udid, args.onOff(1))
     case "defaults": try await defaults(args, udid)
     case "status-bar":
         switch try args.at(1, "clean, clear o set") {
@@ -242,6 +299,45 @@ func defaults(_ args: Arguments, _ udid: String) async throws {
     case "delete": try await Simctl.deleteDefault(udid, domain, key: args.at(3, "la clave"))
     default: throw SimctlError("Usa list, get, set o delete")
     }
+}
+
+func touch(_ command: String, _ args: Arguments, _ device: Device) async throws {
+    guard let input = await TouchInput(device.udid) else {
+        throw SimctlError("Este Xcode no permite tocar el simulador desde CuySim")
+    }
+    func size() async throws -> ScreenSize { try await Simctl.screenSize(device) }
+    func point(_ index: Int, _ size: ScreenSize) throws -> CGPoint {
+        guard let unit = ScreenSize.Unit(rawValue: args.options["unit"] ?? "points") else {
+            throw SimctlError("--unit admite: " + ScreenSize.Unit.allCases.map(\.rawValue).joined(separator: ", "))
+        }
+        guard let x = Double(try args.at(index, "x")), let y = Double(try args.at(index + 1, "y")) else {
+            throw SimctlError("Las coordenadas deben ser números")
+        }
+        return try size.normalized(CGPoint(x: x, y: y), unit)
+    }
+    switch command {
+    case "tap": try await input.tap(point(1, size()), hold: args.number("hold", default: 0))
+    case "swipe":
+        let seconds = try args.number("seconds", default: 0.3)
+        if let direction = TouchInput.Direction(rawValue: try args.at(1, "up, down, left, right o las coordenadas")) {
+            try await input.swipe(from: direction.start, to: direction.end, seconds: seconds)
+        } else {
+            let size = try await size()
+            try await input.swipe(from: point(1, size), to: point(3, size), seconds: seconds)
+        }
+    case "pinch":
+        guard let scale = Double(try args.at(1, "la escala")) else { throw SimctlError("La escala debe ser un número, como 2 o 0.5") }
+        let center = try await args.positional.count > 2 ? point(2, size()) : CGPoint(x: 0.5, y: 0.5)
+        try await input.pinch(scale, at: center)
+    case "type": try await input.type(args.at(1, "el texto"), on: device.udid)
+    default:
+        guard let key = TouchInput.Key(rawValue: try args.at(1, "la tecla")) else {
+            throw SimctlError("Teclas: " + TouchInput.Key.allCases.map(\.rawValue).joined(separator: ", "))
+        }
+        try await input.press(key)
+    }
+    // Los mensajes se envían aparte: sin esta pausa, el proceso podría acabar antes que ellos.
+    try await Task.sleep(for: .milliseconds(150))
 }
 
 func video(_ args: Arguments) async throws {

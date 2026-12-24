@@ -6,18 +6,18 @@ A free, open-source Mac companion for the iOS Simulator: framed screenshots, des
 
 ![CuySim showing a simulator, with the Capture tab open](docs/images/en-capture.webp)
 
-> **Version 0.1.1, early release.** Checked with macOS 26.5 and Xcode 26.5. It has not been tested with Xcode 27 and Device Hub yet.
+> **Version 0.1.2, early release.** Checked with macOS 26.5 and Xcode 26.5. It has not been tested with Xcode 27 and Device Hub yet.
 
 ## Install
 
-1. Download `CuySim-0.1.1.dmg` from [Releases](https://github.com/0sw2ld0/CuySim/releases).
+1. Download `CuySim-0.1.2.dmg` from [Releases](https://github.com/0sw2ld0/CuySim/releases).
 2. Open it and drag CuySim to Applications.
 3. Have Xcode installed, with at least one iOS simulator.
 
 The app is signed and notarized by Apple, and runs on Apple silicon and Intel Macs. It needs macOS 14 or later. To check your download, compare its fingerprint with the one on the release page:
 
 ```bash
-shasum -a 256 ~/Downloads/CuySim-0.1.1.dmg
+shasum -a 256 ~/Downloads/CuySim-0.1.2.dmg
 ```
 
 You can also [build it yourself](#build).
@@ -55,11 +55,14 @@ You can also [build it yourself](#build).
 - Make a route by clicking or import a GPX, and follow it on foot, by bike or by car.
 
 **App**
-- Open and close your app.
+- Open and close your app, show its folder in Finder, or uninstall it.
+- Reopen it in another language or time zone, with double-length text or right to left, without changing the simulator’s settings.
 - Send push notifications, with a title and message or your own JSON.
 - Open your app’s links; the latest ones are remembered.
 - Allow, deny or reset permissions. Apple doesn’t allow changing camera or notifications this way.
-- Change text size and contrast, and add photos, videos and contacts.
+- Change text size, contrast and other accessibility settings: reduce motion or transparency, bold text, button shapes, differentiate without color and on/off labels. Your open app gets the change right away.
+- Slow animations, about 10 times, to see every step.
+- Add photos, videos and contacts.
 - View, search, change, add and delete what your app keeps in `UserDefaults`, including its shared groups. Every value keeps its type.
 - Erase the keychain. This affects **every** app on the simulator and can’t be undone, so it asks first.
 
@@ -67,6 +70,8 @@ You can also [build it yourself](#build).
 
 **Use the iPhone from CuySim**
 - Click to tap, drag to swipe and type with your keyboard, without going to the Simulator.
+- ⌘V pastes your Mac’s text into the iPhone.
+- When you type, the iPhone’s keyboard switches to your Mac’s keyboard language, so symbols match your keys. Turn it off in Capture with “Type with the Mac’s keyboard”, and it goes back to its own.
 - Scroll with the wheel or the trackpad. Pinch on the trackpad, or hold ⌥ and drag, to zoom: two circles show your fingers.
 - Start at the edge of the screen to go home, go back, or open notifications and Control Center.
 - It doesn’t work in Measure, or in Compare while a design is loaded: there, the mouse has another job.
@@ -99,6 +104,13 @@ The app includes the `cuysim` command, at `CuySim.app/Contents/Helpers/cuysim`. 
 cuysim list
 cuysim screenshot home.png --frame gradient
 cuysim compare design.png --max 1 --ignore-top 7 --output difference.png
+cuysim tap 201 437
+cuysim tap 201 437 --hold 1
+cuysim swipe up
+cuysim swipe 350 400 50 400 --seconds 0.5
+cuysim pinch 2
+cuysim type "Hello, world"
+cuysim press return
 cuysim location set "-12.0464,-77.0428"
 cuysim location route route.gpx --speed 1.4
 cuysim location clear
@@ -107,6 +119,11 @@ cuysim push com.example.myapp notification.json
 cuysim open myapp://profile/42
 cuysim permission grant photos com.example.myapp
 cuysim text-size accessibility-large
+cuysim accessibility reduce-motion on
+cuysim slow-animations on
+cuysim launch com.example.myapp --language ja --timezone Asia/Tokyo
+cuysim folder com.example.myapp
+cuysim uninstall com.example.myapp --yes
 cuysim defaults list com.example.myapp
 cuysim defaults set com.example.myapp visits integer 3
 cuysim defaults delete com.example.myapp visits
@@ -119,6 +136,8 @@ cuysim live
 ```
 
 `cuysim help` lists every option. `defaults` accepts `--group <group>` for shared data. `keychain reset` erases the whole simulator’s keychain; without `--yes` it only warns you.
+
+`tap`, `swipe`, `pinch`, `type` and `press` use the simulator without opening any window, so an agent or a script can drive your app and check the result with `screenshot` or `compare`. Coordinates are in points from the top left, as in a screenshot without a frame; use `--unit pixels` or `--unit percent` for others. `type` writes in the field that has the cursor by pasting, so any character works, but it replaces the simulator’s clipboard.
 
 `live` measures how smooth the live view is and says which path it uses. `compare` exits with code 2 if the difference is over `--max`, so it works in automated tests. Choose the simulator with `--device <UDID>`; by default it uses the first one that is on.
 

@@ -82,7 +82,8 @@ struct ScreenView: View {
                         if model.tab == .measure {
                             MeasureOverlay(image: live)
                         } else if design == nil, let input = model.input {
-                            TouchPad(input: input, onTouch: model.touched)
+                            TouchPad(input: input, onTouch: model.touched, onPaste: model.paste,
+                                     needsKeyboardMatch: { model.needsKeyboardMatch }, matchKeyboard: model.matchKeyboard)
                         }
                     }
                     .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
