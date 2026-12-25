@@ -130,13 +130,13 @@ public enum VideoEdit {
         return (copy, Data(bytes: pixels, count: image.width * 4 * image.height))
     }
 
-    /// Exporta a 60 imágenes por segundo. simctl solo guarda imágenes cuando algo cambia, así que
+    /// Exporta con imágenes a ritmo fijo. simctl solo guarda imágenes cuando algo cambia, así que
     /// un tramo quieto podría no tener ninguna.
     static func export(_ asset: AVAsset, _ composition: AVMutableVideoComposition, range: ClosedRange<Double>? = nil,
-                       to output: URL) async throws {
+                       fps: Int32 = 60, to output: URL) async throws {
         // Sin quitar la pista de referencia, frameDuration no se tiene en cuenta.
         composition.sourceTrackIDForFrameTiming = kCMPersistentTrackID_Invalid
-        composition.frameDuration = CMTime(value: 1, timescale: 60)
+        composition.frameDuration = CMTime(value: 1, timescale: fps)
         guard let export = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality) else {
             throw SimctlError(L("No se pudo preparar el video.", "The video could not be prepared."))
         }

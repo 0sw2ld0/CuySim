@@ -12,6 +12,8 @@ public final class TouchInput {
 
     private let input: CuySimulatorInput
     private var edge = CuyScreenEdge.none
+    /// Los puntos se dan sobre la pantalla derecha; el simulador los quiere en vertical.
+    public var orientation = ScreenOrientation.portrait
 
     /// `nil` si este Xcode no lo permite.
     public init?(_ udid: String) {
@@ -23,13 +25,13 @@ public final class TouchInput {
     /// - point: de 0 a 1, desde arriba a la izquierda.
     public func touch(_ phase: Phase, at point: CGPoint) {
         // El borde se decide al apoyar el dedo y vale para todo el gesto.
-        if phase == .down { edge = Self.edge(at: point) }
-        input.touch(phase.raw, at: Self.clamped(point), edge: edge)
+        if phase == .down { edge = orientation.native(Self.edge(at: point, landscape: orientation.isLandscape)) }
+        input.touch(phase.raw, at: orientation.native(Self.clamped(point)), edge: edge)
     }
 
     /// Dos dedos: separarlos acerca y juntarlos aleja.
     public func pinch(_ phase: Phase, _ first: CGPoint, _ second: CGPoint) {
-        input.pinch(phase.raw, first: Self.clamped(first), second: Self.clamped(second))
+        input.pinch(phase.raw, first: orientation.native(Self.clamped(first)), second: orientation.native(Self.clamped(second)))
     }
 
     /// Un `NSEvent` de tecla.
@@ -53,11 +55,13 @@ public final class TouchInput {
     }
 
     /// iOS solo abre el inicio, las notificaciones o el Centro de control si el gesto nace en el borde.
-    nonisolated static func edge(at point: CGPoint) -> CuyScreenEdge {
-        if point.y > 0.975 { return .bottom }
-        if point.y < 0.02 { return .top }
-        if point.x < 0.03 { return .left }
-        if point.x > 0.97 { return .right }
+    nonisolated static func edge(at point: CGPoint, landscape: Bool = false) -> CuyScreenEdge {
+        // La misma franja en puntos: en horizontal, la pantalla es más ancha que alta.
+        let (across, along) = landscape ? (0.045, 0.014) : (0.02, 0.03)
+        if point.y > 1 - max(across, 0.025) { return .bottom }
+        if point.y < across { return .top }
+        if point.x < along { return .left }
+        if point.x > 1 - along { return .right }
         return .none
     }
 }

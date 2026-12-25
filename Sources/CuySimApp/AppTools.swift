@@ -153,6 +153,7 @@ private extension AccessibilitySetting {
         case .buttonShapes: L("Formas de los botones", "Button shapes")
         case .differentiate: L("Diferenciar sin color", "Differentiate without color")
         case .onOffLabels: L("Etiquetas en los interruptores", "On/off labels")
+        case .invertColors: L("Invertir colores", "Invert colors")
         }
     }
 }

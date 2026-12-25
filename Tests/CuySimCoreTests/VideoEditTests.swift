@@ -69,7 +69,9 @@ final class VideoEditTests: XCTestCase {
         touch.lift(at: 2)
         let copy = folder.appendingPathComponent("toques.mp4"), output = folder.appendingPathComponent("toques.gif")
         try await TouchVideoTests.stillVideo(copy)
-        try await TouchVideo.draw([touch], on: copy, screenWidth: 200)
+        var finish = VideoFinish(screenWidth: 200)
+        finish.touches = [touch]
+        try await finish.apply(to: copy)
         try await VideoEdit.gif(copy, from: 0.5, to: 1.5, fps: 10, width: 200, output: output)
         let source = try XCTUnwrap(CGImageSourceCreateWithURL(output as CFURL, nil))
         let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))

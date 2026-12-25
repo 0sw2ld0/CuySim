@@ -85,7 +85,7 @@ final class CoreTests: XCTestCase {
             }
             var frames = 0
             let task = Task {
-                await feed.run(device: { device }, pace: { .visible }, onFrame: { _, _ in frames += 1 }, onError: { _, _ in })
+                await feed.run(device: { device }, pace: { .visible }, onFrame: { _, _, _ in frames += 1 }, onError: { _, _ in })
             }
             try await Task.sleep(for: .seconds(2))   // agota el movimiento inicial
             let before = feed.captures, shown = frames

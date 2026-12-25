@@ -127,9 +127,12 @@ public enum Simctl {
         try await run(["bootstatus", udid])
     }
 
-    /// Captura PNG con las esquinas de la pantalla transparentes.
-    public static func screenshot(_ udid: String) async throws -> CGImage {
-        try ImageFile.decode(await capture(udid, type: "png", mask: "alpha"))
+    /// Captura exacta, siempre derecha.
+    /// - corners: las esquinas de la pantalla quedan transparentes. Si no, se ve lo que la app dibuja en ellas.
+    public static func screenshot(_ udid: String, corners: Bool = true) async throws -> CGImage {
+        async let orientation = orientation(udid)
+        let image = try ImageFile.decode(await capture(udid, type: "png", mask: corners ? "alpha" : "ignored"))
+        return try await orientation.upright(image)
     }
 
     /// Imagen rápida para la vista en vivo: JPEG y sin recortar las esquinas.

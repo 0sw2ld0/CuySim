@@ -68,59 +68,156 @@ public enum Frame {
         return 0
     }
 
+    static let space = CGColorSpace(name: CGColorSpace.sRGB)!
+
+    static func color(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1) -> CGColor {
+        CGColor(colorSpace: space, components: [r, g, b, a])!
+    }
+
     /// Dibuja un marco propio alrededor de la captura; no usa imágenes de Apple.
-    public static func render(_ shot: CGImage, background: FrameBackground) throws -> CGImage {
-        let width = CGFloat(shot.width), height = CGFloat(shot.height)
-        let short = min(width, height)
-        let bezel = (short * 0.032).rounded()
-        let edge = (short * 0.008).rounded()
-        let margin = background == .transparent ? 0 : (short * 0.14).rounded()
-        let radius = try screenRadius(shot)
-        let inset = bezel + edge + margin
-        let size = CGSize(width: width + inset * 2, height: height + inset * 2)
+    /// - size: si se indica, la imagen mide eso y no tiene transparencia, como pide App Store Connect.
+    public static func render(_ shot: CGImage, background: FrameBackground, size: StoreSize? = nil) throws -> CGImage {
+        let screen = CGSize(width: shot.width, height: shot.height)
+        let layout = FrameLayout(screen: screen, radius: try screenRadius(shot), background: background, canvas: size?.pixels(like: screen))
+        return try layout.draw(background, opaque: size != nil) { $0.draw(shot, in: layout.screen) }
+    }
 
-        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+    /// Sin marco y con las medidas de App Store. Si las proporciones no coinciden, el fondo rellena lo que falta.
+    public static func fit(_ shot: CGImage, size: StoreSize, background: FrameBackground) throws -> CGImage {
+        let screen = CGSize(width: shot.width, height: shot.height), canvas = size.pixels(like: screen)
+        let layout = FrameLayout(filling: canvas, with: screen)
+        return try layout.draw(background, opaque: true, bezel: false) {
+            $0.interpolationQuality = .high
+            $0.draw(shot, in: layout.screen)
+        }
+    }
+}
+
+/// Dónde va cada cosa en una imagen o un video con marco, en píxeles y con el origen abajo a la izquierda.
+struct FrameLayout: Equatable, Sendable {
+    let canvas: CGSize
+    let screen: CGRect
+    /// Radio de las esquinas de la pantalla.
+    let radius: CGFloat
+    let bezel, edge: CGFloat
+    /// Lado corto de la pantalla, con el que se miden las sombras.
+    private var short: CGFloat { min(screen.width, screen.height) }
+
+    /// - canvas: lo que debe medir todo; sin él, la pantalla conserva su tamaño y el fondo se añade alrededor.
+    init(screen: CGSize, radius: CGFloat, background: FrameBackground, canvas: CGSize? = nil) {
+        let short = min(screen.width, screen.height)
+        let bezel = (short * 0.032).rounded(), edge = (short * 0.008).rounded()
+        guard let canvas else {
+            let inset = bezel + edge + (background == .transparent ? 0 : (short * 0.14).rounded())
+            self.init(canvas: CGSize(width: screen.width + inset * 2, height: screen.height + inset * 2),
+                      screen: CGRect(x: inset, y: inset, width: screen.width, height: screen.height),
+                      radius: radius, bezel: bezel, edge: edge)
+            return
+        }
+        let body = CGSize(width: screen.width + (bezel + edge) * 2, height: screen.height + (bezel + edge) * 2)
+        let margin = min(canvas.width, canvas.height) * 0.08
+        let scale = min((canvas.width - margin * 2) / body.width, (canvas.height - margin * 2) / body.height)
+        let size = CGSize(width: (screen.width * scale).rounded(), height: (screen.height * scale).rounded())
+        self.init(canvas: canvas,
+                  screen: CGRect(x: ((canvas.width - size.width) / 2).rounded(), y: ((canvas.height - size.height) / 2).rounded(),
+                                 width: size.width, height: size.height),
+                  radius: radius * scale, bezel: (bezel * scale).rounded(), edge: (edge * scale).rounded())
+    }
+
+    /// La pantalla sola, tan grande como quepa. Una diferencia mínima de proporciones se estira y no se nota.
+    init(filling canvas: CGSize, with screen: CGSize) {
+        let (x, y) = (canvas.width / screen.width, canvas.height / screen.height)
+        var size = canvas
+        if abs(x / y - 1) > 0.015 {
+            let scale = min(x, y)
+            size = CGSize(width: (screen.width * scale).rounded(), height: (screen.height * scale).rounded())
+        }
+        self.init(canvas: canvas, screen: CGRect(x: ((canvas.width - size.width) / 2).rounded(), y: ((canvas.height - size.height) / 2).rounded(),
+                                                 width: size.width, height: size.height), radius: 0, bezel: 0, edge: 0)
+    }
+
+    private init(canvas: CGSize, screen: CGRect, radius: CGFloat, bezel: CGFloat, edge: CGFloat) {
+        self.canvas = canvas
+        self.screen = screen
+        self.radius = radius
+        self.bezel = bezel
+        self.edge = edge
+    }
+
+    /// Lo mismo más pequeño y con medidas pares, como pide el video.
+    func fitting(_ longest: CGFloat) -> FrameLayout {
+        let scale = min(longest / max(canvas.width, canvas.height), 1)
+        func even(_ value: CGFloat) -> CGFloat { (value * scale / 2).rounded() * 2 }
+        return FrameLayout(canvas: CGSize(width: even(canvas.width), height: even(canvas.height)),
+                           screen: CGRect(x: (screen.minX * scale).rounded(), y: (screen.minY * scale).rounded(),
+                                          width: (screen.width * scale).rounded(), height: (screen.height * scale).rounded()),
+                           radius: radius * scale, bezel: bezel * scale, edge: edge * scale)
+    }
+
+    /// El fondo y el marco. `content` dibuja la pantalla encima.
+    func draw(_ background: FrameBackground, opaque: Bool, bezel drawsBezel: Bool = true,
+              content: (CGContext) -> Void = { _ in }) throws -> CGImage {
+        let failed = SimctlError(L("No se pudo dibujar el marco.", "The frame could not be drawn."))
         guard let context = CGContext(
-            data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0,
-            space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
-            throw SimctlError(L("No se pudo dibujar el marco.", "The frame could not be drawn."))
-        }
-        func color(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1) -> CGColor {
-            CGColor(colorSpace: space, components: [r, g, b, a])!
-        }
-        let canvas = CGRect(origin: .zero, size: size)
+            data: nil, width: Int(canvas.width), height: Int(canvas.height), bitsPerComponent: 8, bytesPerRow: 0, space: Frame.space,
+            bitmapInfo: (opaque ? CGImageAlphaInfo.noneSkipLast : .premultipliedLast).rawValue) else { throw failed }
+        let all = CGRect(origin: .zero, size: canvas)
         switch background {
-        case .transparent: break
-        case .white: context.setFillColor(color(1, 1, 1)); context.fill(canvas)
-        case .black: context.setFillColor(color(0, 0, 0)); context.fill(canvas)
+        case .transparent where !opaque: break
+        // Donde no cabe la transparencia, blanco.
+        case .white, .transparent: context.setFillColor(Frame.color(1, 1, 1)); context.fill(all)
+        case .black: context.setFillColor(Frame.color(0, 0, 0)); context.fill(all)
         case .gradient:
-            let gradient = CGGradient(colorsSpace: space, colors: [
-                color(0.98, 0.72, 0.35), color(0.85, 0.35, 0.33),
+            let gradient = CGGradient(colorsSpace: Frame.space, colors: [
+                Frame.color(0.98, 0.72, 0.35), Frame.color(0.85, 0.35, 0.33),
             ] as CFArray, locations: [0, 1])!
-            context.drawLinearGradient(gradient, start: CGPoint(x: 0, y: size.height),
-                                       end: CGPoint(x: size.width, y: 0), options: [])
+            context.drawLinearGradient(gradient, start: CGPoint(x: 0, y: canvas.height), end: CGPoint(x: canvas.width, y: 0), options: [])
         }
-
-        let body = canvas.insetBy(dx: margin, dy: margin)
-        func fill(_ rect: CGRect, radius: CGFloat, _ fillColor: CGColor) {
-            context.addPath(CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil))
-            context.setFillColor(fillColor)
-            context.fillPath()
+        if drawsBezel {
+            func fill(_ rect: CGRect, radius: CGFloat, _ fillColor: CGColor) {
+                context.addPath(CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil))
+                context.setFillColor(fillColor)
+                context.fillPath()
+            }
+            let base = max(radius, short * 0.03)
+            context.saveGState()
+            if background != .transparent || opaque {
+                context.setShadow(offset: CGSize(width: 0, height: -short * 0.02), blur: short * 0.06, color: Frame.color(0, 0, 0, 0.35))
+            }
+            fill(screen.insetBy(dx: -bezel - edge, dy: -bezel - edge), radius: base + bezel + edge, Frame.color(0.36, 0.36, 0.38))
+            context.restoreGState()
+            fill(screen.insetBy(dx: -bezel, dy: -bezel), radius: base + bezel, Frame.color(0.02, 0.02, 0.02))
         }
-        let base = max(radius, short * 0.03)
-        context.saveGState()
-        if background != .transparent {
-            context.setShadow(offset: CGSize(width: 0, height: -short * 0.02), blur: short * 0.06,
-                              color: color(0, 0, 0, 0.35))
-        }
-        fill(body, radius: base + bezel + edge, color(0.36, 0.36, 0.38))
-        context.restoreGState()
-        fill(body.insetBy(dx: edge, dy: edge), radius: base + bezel, color(0.02, 0.02, 0.02))
-        context.draw(shot, in: CGRect(x: inset, y: inset, width: width, height: height))
-
-        guard let image = context.makeImage() else { throw SimctlError(L("No se pudo dibujar el marco.", "The frame could not be drawn.")) }
+        content(context)
+        guard let image = context.makeImage() else { throw failed }
         return image
     }
+}
+
+/// Medidas que acepta App Store Connect. Las que piden para publicar son la de iPhone y, si la app es para iPad, la de iPad.
+public enum StoreSize: String, CaseIterable, Sendable {
+    case iPhone = "iphone", iPhoneLarge = "iphone-large", iPad = "ipad"
+
+    /// Captura en vertical, en píxeles.
+    public var portrait: CGSize {
+        switch self {
+        case .iPhone: CGSize(width: 1206, height: 2622)
+        case .iPhoneLarge: CGSize(width: 1320, height: 2868)
+        case .iPad: CGSize(width: 2064, height: 2752)
+        }
+    }
+
+    /// El video tiene las suyas, y son las mismas para todos los iPhone.
+    public var videoPortrait: CGSize { self == .iPad ? CGSize(width: 1200, height: 1600) : CGSize(width: 886, height: 1920) }
+
+    /// En horizontal si la pantalla lo está.
+    func pixels(like screen: CGSize, video: Bool = false) -> CGSize {
+        let size = video ? videoPortrait : portrait
+        return screen.width > screen.height ? CGSize(width: size.height, height: size.width) : size
+    }
+
+    /// Lo que puede durar un video para App Store, en segundos.
+    public static let videoLength = 15.0...30.0
 }
 
 public struct Comparison: Sendable {

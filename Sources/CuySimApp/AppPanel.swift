@@ -10,8 +10,6 @@ extension AppModel {
         while !Task.isCancelled {
             if hasScreen, let id = selectedID {
                 await refreshApps()
-                if let size = try? await Simctl.textSize(id), selectedID == id, size != textSize { textSize = size }
-                if let on = try? await Simctl.increasesContrast(id), selectedID == id, on != highContrast { highContrast = on }
                 await refreshTools(id)
             }
             try? await Task.sleep(for: .seconds(4))
@@ -197,19 +195,6 @@ struct AppPanel: View {
                     footnote(L("iOS puede cerrar la app al cambiarlos. Apple no permite cambiar aquí la cámara ni las notificaciones.",
                                "iOS may close the app when they change. Apple doesn’t allow changing camera or notifications here."))
                 }
-                Section(L("Texto y accesibilidad", "Text and Accessibility")) {
-                    let sizes = TextSize.allCases
-                    LabeledContent(L("Tamaño del texto", "Text size")) { Text(model.textSize.label) }
-                    Slider(value: Binding(
-                        get: { Double(sizes.firstIndex(of: model.textSize) ?? 3) },
-                        set: { model.setTextSize(sizes[Int($0.rounded())]) }
-                    ), in: 0...Double(sizes.count - 1), step: 1)
-                    .labelsHidden()
-                    .accessibilityLabel(L("Tamaño del texto", "Text size"))
-                    Toggle(L("Aumentar contraste", "Increase contrast"), isOn: Binding(
-                        get: { model.highContrast }, set: { model.setHighContrast($0) }))
-                    AccessibilityToggles()
-                }
                 Section(L("Animaciones", "Animations")) {
                     Toggle(L("Animaciones lentas", "Slow animations"), isOn: Binding(
                         get: { model.slowAnimations }, set: { model.setSlowAnimations($0) }))
@@ -289,7 +274,7 @@ private extension Permission {
     }
 }
 
-private extension TextSize {
+extension TextSize {
     var label: String {
         let names = ["XS", "S", "M", L("L (normal)", "L (default)"), "XL", "XXL", "XXXL"]
         let index = TextSize.allCases.firstIndex(of: self)!

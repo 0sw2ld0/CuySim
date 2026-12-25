@@ -18,14 +18,27 @@ struct CapturePanel: View {
                         Text(L("Negro", "Black")).tag(FrameBackground.black)
                         Text(L("Degradado", "Gradient")).tag(FrameBackground.gradient)
                     }
-                    .disabled(!model.framed)
+                    .disabled(!model.framed && !model.framesVideo)
+                    Picker(L("Tamaño", "Size"), selection: $model.storeSize) {
+                        Text(L("El de la pantalla", "Same as the screen")).tag(StoreSize?.none)
+                        Section("App Store") {
+                            ForEach(StoreSize.allCases, id: \.self) { Text($0.label).tag(Optional($0)) }
+                        }
+                    }
+                    .disabled(model.isRecording)
+                    if model.storeSize != nil {
+                        Text(L("Vale también para los videos: \(videoSize) y sin sonido. Deben durar de 15 a 30 segundos. Lo transparente sale blanco.",
+                               "Videos use it too: \(videoSize), with no sound. They must last 15 to 30 seconds. Transparent areas turn white."))
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Section {
                     Toggle(L("Mostrar los toques", "Show touches"), isOn: $model.showsTouches).disabled(model.isRecording)
+                    Toggle(L("Con marco y fondo", "With frame and background"), isOn: $model.framesVideo).disabled(model.isRecording)
                     Button(L("Recortar un video…", "Trim a Video…")) { model.chooseVideo() }.disabled(model.isRecording)
                 } header: { Text("Video") } footer: {
-                    Text(L("Marca dónde tocas, en CuySim o en el Simulador, con el teléfono en vertical.",
-                           "Marks where you tap, in CuySim or the Simulator, with the phone in portrait."))
+                    Text(L("Marca dónde tocas en CuySim. En el Simulador, solo con el teléfono en vertical.",
+                           "Marks where you tap in CuySim. In the Simulator, only with the phone in portrait."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section(L("Simulador", "Simulator")) {
@@ -80,6 +93,24 @@ struct CapturePanel: View {
             }
             .controlSize(.large)
             .padding()
+        }
+    }
+}
+
+extension CapturePanel {
+    private var videoSize: String {
+        let size = (model.storeSize ?? .iPhone).videoPortrait
+        return "\(Int(size.width)) × \(Int(size.height))"
+    }
+}
+
+private extension StoreSize {
+    var label: String {
+        let size = "\(Int(portrait.width)) × \(Int(portrait.height))"
+        return switch self {
+        case .iPhone: "iPhone · \(size)"
+        case .iPhoneLarge: L("iPhone grande · \(size)", "Large iPhone · \(size)")
+        case .iPad: "iPad 13″ · \(size)"
         }
     }
 }

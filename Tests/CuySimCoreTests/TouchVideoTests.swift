@@ -33,7 +33,9 @@ final class TouchVideoTests: XCTestCase {
         try await Self.stillVideo(url)
         var touch = Touch(.init(time: 0.5, point: CGPoint(x: 0.25, y: 0.75)))
         touch.lift(at: 0.8)
-        try await TouchVideo.draw([touch], on: url, screenWidth: 200)
+        var finish = VideoFinish(screenWidth: 200)
+        finish.touches = [touch]
+        try await finish.apply(to: url)
 
         let asset = AVURLAsset(url: url)
         let duration = try await asset.load(.duration).seconds

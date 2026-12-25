@@ -4,6 +4,8 @@ import Foundation
 public enum AccessibilitySetting: String, CaseIterable, Sendable {
     case reduceMotion = "reduce-motion", reduceTransparency = "reduce-transparency", boldText = "bold-text"
     case buttonShapes = "button-shapes", differentiate = "differentiate-without-color", onOffLabels = "on-off-labels"
+    /// La app lo sabe, pero el simulador no invierte la pantalla: ver `Look.inverted`.
+    case invertColors = "invert-colors"
 
     /// Clave en com.apple.Accessibility.
     var key: String {
@@ -14,6 +16,7 @@ public enum AccessibilitySetting: String, CaseIterable, Sendable {
         case .buttonShapes: "ButtonShapesEnabled"
         case .differentiate: "DifferentiateWithoutColor"
         case .onOffLabels: "IncreaseButtonLegibilityEnabled"
+        case .invertColors: "InvertColorsEnabled"
         }
     }
 
@@ -26,6 +29,7 @@ public enum AccessibilitySetting: String, CaseIterable, Sendable {
         case .buttonShapes: ("button.shapes.enabled", "button.shapes")
         case .differentiate: ("differentiate.without.color", "differentiate.without.color.status")
         case .onOffLabels: ("increase.button.legibility", "increase.button.legibility")
+        case .invertColors: ("invert.colors", "wob.status")
         }
         return ["com.apple.accessibility.cache.\(cache)", "com.apple.accessibility.\(status)"]
     }

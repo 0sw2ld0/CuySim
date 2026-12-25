@@ -6,18 +6,21 @@ import SimulatorScreen
 /// Pantalla del simulador leída de memoria, sin lanzar procesos. Ver SimulatorScreen.h.
 public struct DirectScreen: @unchecked Sendable {
     let surface: IOSurfaceRef
+    public let orientation: ScreenOrientation
 
-    /// Cambia cada vez que el simulador dibuja algo.
-    var version: UInt64 { UInt64(IOSurfaceGetID(surface)) << 32 | UInt64(IOSurfaceGetSeed(surface)) }
+    struct Version: Equatable { let surface: IOSurfaceID, seed: UInt32, orientation: ScreenOrientation }
+    /// Cambia cada vez que el simulador dibuja algo o gira.
+    var version: Version { Version(surface: IOSurfaceGetID(surface), seed: IOSurfaceGetSeed(surface), orientation: orientation) }
 
     public static func find(_ udid: String) async -> DirectScreen? {
+        var orientation: UInt = 0
         guard let folder = Simctl.developerDir,
-              let surface = CuyCopySimulatorSurface(udid, folder, Simctl.deviceSet.last),
+              let surface = CuyCopySimulatorSurface(udid, folder, Simctl.deviceSet.last, &orientation),
               IOSurfaceGetPixelFormat(surface) == 0x4247_5241 /* BGRA */ else { return nil }
-        return DirectScreen(surface: surface)
+        return DirectScreen(surface: surface, orientation: ScreenOrientation(screen: orientation))
     }
 
-    /// Copia lo que se ve ahora mismo.
+    /// Copia lo que se ve ahora mismo, ya derecho.
     func image() async -> CGImage? {
         IOSurfaceLock(surface, .readOnly, nil)
         defer { IOSurfaceUnlock(surface, .readOnly, nil) }
@@ -26,6 +29,6 @@ public struct DirectScreen: @unchecked Sendable {
             bitsPerComponent: 8, bytesPerRow: IOSurfaceGetBytesPerRow(surface),
             space: CGColorSpace(name: CGColorSpace.sRGB)!,
             bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
-        return context?.makeImage()
+        return context?.makeImage().flatMap { try? orientation.upright($0) }
     }
 }

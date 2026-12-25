@@ -49,26 +49,74 @@ public struct Touch: Sendable, Equatable {
     }
 }
 
-public enum TouchVideo {
-    /// Dibuja los toques sobre el video y lo reemplaza. Si algo falla, el original queda intacto.
-    /// - screenWidth: ancho de la pantalla en puntos, para que el círculo tenga el tamaño de un dedo.
-    public static func draw(_ touches: [Touch], on url: URL, screenWidth: CGFloat) async throws {
-        guard !touches.isEmpty else { return }
-        let asset = AVURLAsset(url: url)
+/// Lo que se hace con una grabación al terminar, todo en una sola pasada.
+public struct VideoFinish: Sendable {
+    public var touches: [Touch] = []
+    /// Ancho de la pantalla derecha en puntos, para que cada círculo tenga el tamaño de un dedo.
+    public var screenWidth: CGFloat
+    /// Cómo estaba el teléfono al empezar: simctl siempre graba en vertical.
+    public var orientation = ScreenOrientation.portrait
+    public var look = Look()
+    /// Con marco, sobre este fondo. Un MP4 no admite transparencia: en su lugar va blanco.
+    public var frame: FrameBackground?
+    /// Medidas, 30 imágenes por segundo y pista de sonido, como pide App Store Connect.
+    public var size: StoreSize?
+    /// La pantalla con las esquinas transparentes, para recortarlas en el marco.
+    public var shape: CGImage?
+
+    public init(screenWidth: CGFloat) { self.screenWidth = screenWidth }
+
+    public var changesNothing: Bool {
+        touches.isEmpty && orientation == .portrait && look.isNormal && frame == nil && size == nil
+    }
+
+    /// Un video más grande no se ve mejor al compartirlo y pesa mucho más.
+    static let longest: CGFloat = 1920
+
+    /// Reemplaza el video. Si algo falla, el original queda intacto.
+    public func apply(to url: URL) async throws {
+        guard !changesNothing else { return }
+        var asset: AVAsset = AVURLAsset(url: url)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw SimctlError(L("El video no tiene imagen.", "The video has no picture."))
         }
-        let size = try await track.load(.naturalSize)
-        let diameter = (size.width / screenWidth * 44).rounded()
-        let dot = CIImage(cgImage: try circle(diameter))
+        let native = try await track.load(.naturalSize), screen = orientation.size(native)
+        let turn = orientation.transform(native)
+        let diameter = (screen.width / screenWidth * 44).rounded()
+        let dot = CIImage(cgImage: try Self.circle(diameter))
 
+        // Dónde va la pantalla, qué hay detrás y qué forma tiene. Sin marco ni medidas, no cambia de tamaño.
+        var layout: FrameLayout?, back: CIImage?, mask: CIImage?
+        if frame != nil || size != nil {
+            let canvas = size?.pixels(like: screen, video: true)
+            let place: FrameLayout
+            if let frame {
+                let radius = try shape.map { try Frame.screenRadius($0) * screen.width / CGFloat($0.width) } ?? 0
+                // El margen de un fondo que no puede ser transparente es el mismo que el de los demás.
+                place = FrameLayout(screen: screen, radius: radius, background: frame == .transparent ? .white : frame, canvas: canvas).fitting(Self.longest)
+            } else {
+                place = FrameLayout(filling: canvas!, with: screen)
+            }
+            layout = place
+            back = CIImage(cgImage: try place.draw(frame ?? .black, opaque: true, bezel: frame != nil))
+            if frame != nil, let shape {
+                mask = CIImage(cgImage: shape).transformed(by: Self.fit(CGSize(width: shape.width, height: shape.height), in: place.screen))
+            }
+        }
+        let silence = FileManager.default.temporaryDirectory.appendingPathComponent("cuysim-\(UUID().uuidString).caf")
+        // Se lee durante toda la exportación.
+        defer { try? FileManager.default.removeItem(at: silence) }
+        if size != nil { asset = try await Self.adding(silence, to: asset) }
+
+        let (touches, look, output) = (touches, look, layout?.canvas ?? screen)
+        let settled = (layout, back, mask)
         let composition = try await AVMutableVideoComposition.videoComposition(with: asset) { request in
-            var image = request.sourceImage
+            var image = request.sourceImage.transformed(by: turn)
             for touch in touches {
                 guard let state = touch.state(at: request.compositionTime.seconds) else { continue }
                 // Core Image cuenta desde abajo.
-                let x = state.point.x * size.width - diameter / 2
-                let y = (1 - state.point.y) * size.height - diameter / 2
+                let x = state.point.x * screen.width - diameter / 2
+                let y = (1 - state.point.y) * screen.height - diameter / 2
                 image = dot
                     .applyingFilter("CIColorMatrix", parameters: [
                         "inputRVector": CIVector(x: state.opacity, y: 0, z: 0, w: 0),
@@ -78,9 +126,46 @@ public enum TouchVideo {
                     .transformed(by: CGAffineTransform(translationX: x, y: y))
                     .composited(over: image)
             }
-            request.finish(with: image.cropped(to: request.sourceImage.extent), context: nil)
+            image = look.apply(image.cropped(to: CGRect(origin: .zero, size: screen)))
+            if let layout = settled.0, let back = settled.1 {
+                image = image.transformed(by: Self.fit(screen, in: layout.screen), highQualityDownsample: true).cropped(to: layout.screen)
+                if let mask = settled.2 {
+                    image = image.applyingFilter("CIBlendWithAlphaMask", parameters: [
+                        kCIInputBackgroundImageKey: CIImage.empty(), kCIInputMaskImageKey: mask])
+                }
+                image = image.composited(over: back)
+            }
+            request.finish(with: image.cropped(to: CGRect(origin: .zero, size: output)), context: nil)
         }
-        try await VideoEdit.export(asset, composition, to: url)
+        composition.renderSize = output
+        try await VideoEdit.export(asset, composition, fps: size == nil ? 60 : 30, to: url)
+    }
+
+    private static func fit(_ size: CGSize, in rect: CGRect) -> CGAffineTransform {
+        CGAffineTransform(a: rect.width / size.width, b: 0, c: 0, d: rect.height / size.height, tx: rect.minX, ty: rect.minY)
+    }
+
+    /// App Store Connect pide una pista de sonido estéreo, aunque no suene nada.
+    private static func adding(_ file: URL, to asset: AVAsset) async throws -> AVAsset {
+        let failed = SimctlError(L("No se pudo preparar el sonido del video.", "The video’s sound could not be prepared."))
+        let duration = try await asset.load(.duration)
+        guard let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 48_000, channels: 2, interleaved: true),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48_000) else { throw failed }
+        buffer.frameLength = 48_000
+        try AVAudioFile(forWriting: file, settings: format.settings, commonFormat: .pcmFormatInt16, interleaved: true).write(from: buffer)
+        let second = AVURLAsset(url: file), whole = AVMutableComposition()
+        guard let silence = try await second.loadTracks(withMediaType: .audio).first,
+              let picture = try await asset.loadTracks(withMediaType: .video).first,
+              let sound = whole.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid),
+              let video = whole.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw failed }
+        try video.insertTimeRange(CMTimeRange(start: .zero, duration: duration), of: picture, at: .zero)
+        var time = CMTime.zero
+        while time < duration {
+            let length = min(CMTime(value: 1, timescale: 1), duration - time)
+            try sound.insertTimeRange(CMTimeRange(start: .zero, duration: length), of: silence, at: time)
+            time = time + length
+        }
+        return whole
     }
 
     /// Gris translúcido con borde blanco: se distingue sobre fondos claros y oscuros.

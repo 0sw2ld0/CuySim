@@ -2,7 +2,7 @@ import AppKit
 import CuySimCore
 import SwiftUI
 
-enum PanelTab: Hashable { case capture, compare, measure, location, app }
+enum PanelTab: Hashable { case capture, compare, measure, review, location, app }
 enum CompareMode: Hashable { case overlay, split, difference }
 enum LocationMode: Hashable { case point, route }
 
@@ -13,6 +13,13 @@ final class AppModel {
     var devices: [Device] = []
     var selectedID: String? { didSet { if oldValue != selectedID { deviceChanged() } } }
     private(set) var live: CGImage?
+    /// `live` con los colores de `look`, o `nil` si son los normales.
+    private(set) var styled: CGImage?
+    @ObservationIgnored private var styling = false
+    /// Cómo está girado lo que se ve.
+    private(set) var orientation = ScreenOrientation.portrait
+    /// La última posición que pidió CuySim: una app que solo funciona en vertical no la refleja.
+    @ObservationIgnored private var turned: ScreenOrientation?
     /// Forma de la pantalla: sus esquinas y su muesca son transparentes.
     private(set) var screenShape: CGImage?
     /// Aparte de `live`, para que los paneles no se redibujen con cada fotograma.
@@ -28,6 +35,11 @@ final class AppModel {
     // Captura
     var framed = true
     var background = FrameBackground.gradient
+    /// Medidas de App Store, para capturas y videos.
+    var storeSize: StoreSize?
+    var framesVideo = UserDefaults.standard.bool(forKey: "frameVideo") {
+        didSet { UserDefaults.standard.set(framesVideo, forKey: "frameVideo") }
+    }
     /// La barra de estado del simulador no es la normal.
     var statusBarChanged = false
     var statusBar = UserDefaults.standard.data(forKey: "statusBar")
@@ -43,6 +55,7 @@ final class AppModel {
         didSet { UserDefaults.standard.set(showsTouches, forKey: "touches") }
     }
     private var touchMonitor: TouchMonitor?
+    @ObservationIgnored private var videoFinish: VideoFinish?
 
     // Comparar
     var design: CGImage?
@@ -62,6 +75,16 @@ final class AppModel {
     var colors: [PixelColor] = []
     /// Píxeles por punto.
     private(set) var screenScale: CGFloat = 3
+
+    // Revisar
+    var vision = Vision.normal { didSet { restyle() } }
+    var review: Review?
+    var reviewError: String?
+    /// Tocaste la pantalla después de revisarla: los recuadros ya no están en su sitio.
+    var reviewIsStale = false
+    var showsOrder = false
+    /// El problema elegido en la lista, que se destaca en la pantalla.
+    var chosenIssue: String?
 
     // Ubicación
     var locationMode = LocationMode.point
@@ -85,7 +108,7 @@ final class AppModel {
     var permission = Permission.location
     var textSize = TextSize.large
     var highContrast = false
-    var accessibility: Set<AccessibilitySetting> = []
+    var accessibility: Set<AccessibilitySetting> = [] { didSet { if accessibility != oldValue { restyle() } } }
     var slowAnimations = false
     @ObservationIgnored var toolsVersion = 0
     var launchLanguage = LaunchLanguage.simulator
@@ -122,7 +145,14 @@ final class AppModel {
 
     // MARK: - Vista en vivo
 
-    func runLoop() async {
+    @ObservationIgnored private var loop: Task<Void, Never>?
+
+    /// Sigue aunque cierres la ventana: el menú de la barra y los atajos dependen de esto.
+    func start() {
+        if loop == nil { loop = Task { await runLoop() } }
+    }
+
+    private func runLoop() async {
         async let listing: Void = listLoop()
         async let comparing: Void = compareLoop()
         await LiveFeed().run(
@@ -130,7 +160,7 @@ final class AppModel {
             // La ventana suele estar a la vista mientras se usa el Simulador: lo que cuenta es
             // si se ve, no si la app está activa.
             pace: { NSApp.occlusionState.contains(.visible) ? .visible : .hidden },
-            onFrame: { id, image in self.show(image, from: id) },
+            onFrame: { id, image, orientation in self.show(image, orientation, from: id) },
             onError: { _, error in
                 self.clearScreen()
                 self.liveError = error.localizedDescription
@@ -146,15 +176,21 @@ final class AppModel {
         }
     }
 
-    private func show(_ image: CGImage, from id: String) {
-        let resized = live.map { $0.width != image.width || $0.height != image.height } ?? true
+    private func show(_ image: CGImage, _ orientation: ScreenOrientation, from id: String) {
+        let first = live == nil
+        let resized = live.map { $0.width != image.width || $0.height != image.height } ?? true || orientation != self.orientation
         live = image
+        if self.orientation != orientation { self.orientation = orientation }
+        restyle()
         if !hasScreen { hasScreen = true }
         if liveError != nil { liveError = nil }
         if resized {
             screenShape = nil
             measurement = nil
             if input == nil { input = TouchInput(id) }
+            input?.orientation = orientation
+            // Los colores invertidos se notan en cualquier pestaña.
+            if first { Task { await refreshTools(id) } }
             // Mientras se consulta la ficha del modelo: los iPhone con pantalla de más de 1000 px son 3x.
             let tall = Double(max(image.width, image.height)) / Double(min(image.width, image.height)) > 1.7
             screenScale = tall && min(image.width, image.height) > 1000 ? 3 : 2
@@ -168,8 +204,32 @@ final class AppModel {
         }
     }
 
+    /// Lo que cambia CuySim de los colores. Al comparar y al medir se ven los de verdad.
+    var look: Look { Look(vision: vision, inverted: accessibility.contains(.invertColors)) }
+    var showsLook: Bool { !look.isNormal && tab != .compare && tab != .measure }
+
+    /// Fuera del hilo principal. Si llegan imágenes mientras tanto, solo cuenta la última.
+    private func restyle() {
+        let look = look
+        guard !look.isNormal, let image = live else { return styled = nil }
+        guard !styling else { return }
+        styling = true
+        Task {
+            let result = await Task.detached { try? look.apply(image) }.value
+            styling = false
+            // Pudo cambiar de simulador o de colores.
+            if live != nil, self.look == look { styled = result }
+            if live !== image || self.look != look { restyle() }
+        }
+    }
+
     private func clearScreen() {
         live = nil
+        styled = nil
+        orientation = .portrait
+        review = nil
+        reviewError = nil
+        chosenIssue = nil
         screenShape = nil
         input = nil
         hasScreen = false
@@ -203,6 +263,8 @@ final class AppModel {
         apps = []
         targetID = nil
         routeRunning = false
+        turned = nil
+        accessibility = []
         moveStick(.zero)
         // Otra sesión, o esta app antes de cerrarse, pudo dejar la barra modificada.
         guard let id = selectedID, selected?.isBooted == true else { return }
@@ -218,6 +280,53 @@ final class AppModel {
             do { try await Simctl.boot(id) } catch { report(error) }
             await refreshDevices()
             booting = false
+        }
+    }
+
+    // MARK: - El teléfono
+
+    func turn(left: Bool) {
+        let isPad = selected?.type?.contains("iPad") == true
+        // Si la app giró por su cuenta, se parte de lo que se ve.
+        let from = turned.map { orientation == .portrait || orientation == $0 ? $0 : orientation } ?? orientation
+        let next = from.turned(left: left, isPad: isPad)
+        turned = next
+        reviewIsStale = true
+        perform { try await Simctl.rotate($0, to: next) }
+    }
+
+    func shake() { perform { try await Simctl.shake($0) } }
+    func simulateMemoryWarning() { perform { try await Simctl.simulateMemoryWarning($0) } }
+    func press(_ key: TouchInput.Key) {
+        guard let input else { return }
+        perform { _ in try await input.press(key) }
+    }
+
+    func toggleAppearance() {
+        guard let id = selectedID else { return }
+        Task {
+            // Puede que nadie haya mirado aún cuál está activa.
+            let dark = if let isDark { isDark } else { (try? await Simctl.isDark(id)) == true }
+            if selectedID == id { setAppearance(dark: !dark) }
+        }
+    }
+
+    /// Con una grabación en marcha se perdería el video.
+    var canShutDown: Bool { !isRecording && !isSavingVideo }
+    var others: [Device] { devices.filter { $0.isBooted && $0.udid != selectedID } }
+
+    func shutDown() {
+        perform { id in
+            try await Simctl.shutdown(id)
+            await self.refreshDevices()
+        }
+    }
+
+    func shutDownOthers() {
+        let others = others
+        perform { _ in
+            for device in others { try await Simctl.shutdown(device.udid) }
+            await self.refreshDevices()
         }
     }
 
@@ -282,13 +391,16 @@ final class AppModel {
 
     func capture() {
         guard !isCapturing else { return }
-        let frame = framed, background = background
+        let frame = framed, background = background, size = storeSize, look = look
         isCapturing = true
         perform { id in
             defer { self.isCapturing = false }
-            let shot = try await Simctl.screenshot(id)
+            // App Store Connect quiere la pantalla entera, sin esquinas recortadas.
+            let shot = try await Simctl.screenshot(id, corners: frame || size == nil)
             let data = try await Task.detached {
-                try ImageFile.png(frame ? Frame.render(shot, background: background) : shot)
+                let shot = try look.apply(shot)
+                if frame { return try ImageFile.png(Frame.render(shot, background: background, size: size)) }
+                return try ImageFile.png(size.map { try Frame.fit(shot, size: $0, background: .black) } ?? shot)
             }.value
             let url = try self.newFile("png")
             try data.write(to: url)
@@ -307,9 +419,9 @@ final class AppModel {
                 monitor?.stop()
                 do {
                     try await recorder.stop()
-                    if let monitor, let start = recorder.startTime {
-                        try await TouchVideo.draw(monitor.touches.map { $0.shifted(by: -start) }, on: recorder.url,
-                                                  screenWidth: CGFloat(live?.width ?? 1206) / screenScale)
+                    if var finish = videoFinish {
+                        if let monitor, let start = recorder.startTime { finish.touches = monitor.touches.map { $0.shifted(by: -start) } }
+                        try await finish.apply(to: recorder.url)
                     }
                 } catch { report(error) }
                 if FileManager.default.fileExists(atPath: recorder.url.path) { lastFile = recorder.url }
@@ -321,6 +433,14 @@ final class AppModel {
                 recorder = try Recorder(udid: id, url: newFile("mp4"))
                 recordingStart = Date()
                 isRecording = true
+                // Lo elegido al empezar: así el video no cambia a mitad.
+                var finish = VideoFinish(screenWidth: CGFloat(live?.width ?? 1206) / screenScale)
+                finish.orientation = orientation
+                finish.look = look
+                finish.frame = framesVideo ? background : nil
+                finish.size = storeSize
+                finish.shape = screenShape
+                videoFinish = finish
                 if showsTouches, let device = selected {
                     let monitor = TouchMonitor()
                     touchMonitor = monitor
@@ -334,6 +454,7 @@ final class AppModel {
 
     func touched(_ phase: TouchInput.Phase, at point: CGPoint, time: TimeInterval) {
         touchMonitor?.add(phase, at: point, time: time)
+        if tab == .review, !reviewIsStale { reviewIsStale = true }
     }
 
     func paste(_ text: String) {

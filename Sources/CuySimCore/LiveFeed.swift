@@ -13,8 +13,9 @@ public final class LiveFeed {
     private let capture: @Sendable (String) async throws -> Data
     private let findScreen: @Sendable (String) async -> DirectScreen?
     private var screen: DirectScreen?
-    private var version: UInt64?
+    private var version: DirectScreen.Version?
     private var nextSearch: ContinuousClock.Instant
+    private var searching = false
     /// Si la imagen llega de memoria y no de simctl.
     public var isDirect: Bool { screen != nil }
     private let workers: Int
@@ -46,7 +47,7 @@ public final class LiveFeed {
     /// Funciona hasta que se cancela la tarea que lo llama.
     /// - device: simulador que se muestra, o nil si no hay ninguno encendido.
     public func run(device: @escaping @MainActor () -> String?, pace: @escaping @MainActor () -> Pace,
-                    onFrame: @escaping @MainActor (String, CGImage) -> Void,
+                    onFrame: @escaping @MainActor (String, CGImage, ScreenOrientation) -> Void,
                     onError: @escaping @MainActor (String, Error) -> Void) async {
         await withTaskGroup(of: Void.self) { group in
             for index in 0..<workers {
@@ -56,7 +57,7 @@ public final class LiveFeed {
     }
 
     private func work(_ index: Int, _ device: @MainActor () -> String?, _ pace: @MainActor () -> Pace,
-                      _ onFrame: @MainActor (String, CGImage) -> Void,
+                      _ onFrame: @MainActor (String, CGImage, ScreenOrientation) -> Void,
                       _ onError: @MainActor (String, Error) -> Void) async {
         while !Task.isCancelled {
             guard let id = device() else {
@@ -71,12 +72,22 @@ public final class LiveFeed {
                 version = nil
                 nextSearch = clock.now
             }
+            // Se busca de nuevo a menudo: al girar cambia la orientación, y al reiniciar la memoria es otra.
             if index == 0, clock.now >= nextSearch {
-                // Se busca de nuevo cada segundo: al girar o reiniciar, la memoria es otra.
-                let found = await findScreen(id)
-                guard device() == id else { continue }
-                screen = found
-                nextSearch = clock.now + .seconds(1)
+                nextSearch = clock.now + (pace() == .visible ? .milliseconds(250) : .seconds(1))
+                if screen == nil {
+                    let found = await findScreen(id)
+                    guard device() == id else { continue }
+                    screen = found
+                } else if !searching {
+                    // Buscar tarda más que una imagen: se sigue enseñando la que ya se conoce.
+                    searching = true
+                    Task {
+                        let found = await findScreen(id)
+                        searching = false
+                        if lastDevice == id { screen = found }
+                    }
+                }
             }
             if let screen {
                 guard index == 0 else {
@@ -86,7 +97,7 @@ public final class LiveFeed {
                 let current = screen.version
                 if current != version, let image = await screen.image(), device() == id {
                     version = current
-                    onFrame(id, image)
+                    onFrame(id, image, screen.orientation)
                 }
                 try? await Task.sleep(for: .milliseconds(pace() == .visible ? 16 : 500))
                 continue
@@ -116,7 +127,8 @@ public final class LiveFeed {
                     let image = try await Self.decode(data)
                     if ticket > displayed, device() == id {
                         displayed = ticket
-                        onFrame(id, image)
+                        // Por esta vía no se sabe si está girado.
+                        onFrame(id, image, .portrait)
                     }
                 }
             } catch {

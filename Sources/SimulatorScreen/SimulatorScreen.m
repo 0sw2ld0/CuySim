@@ -1,5 +1,7 @@
 #import "SimulatorScreen.h"
+#import <AppKit/NSAccessibility.h>
 #import <dlfcn.h>
+#import <mach/mach.h>
 #import <objc/message.h>
 
 static id Call(id target, NSString *name) {
@@ -38,12 +40,21 @@ static id FindDevice(NSString *udid, NSString *developerDir, NSString *deviceSet
     return nil;
 }
 
-IOSurfaceRef CuyCopySimulatorSurface(NSString *udid, NSString *developerDir, NSString *deviceSet) {
+static NSUInteger Orientation(id screen) {
+    id properties = Call(screen, @"screenProperties");
+    SEL selector = NSSelectorFromString(@"uiOrientation");
+    if (![properties respondsToSelector:selector]) return 0;
+    return ((uint32_t (*)(id, SEL))objc_msgSend)(properties, selector);
+}
+
+IOSurfaceRef CuyCopySimulatorSurface(NSString *udid, NSString *developerDir, NSString *deviceSet, NSUInteger *orientation) {
     @try {
         // La pantalla principal es la mayor; las demás son, por ejemplo, una salida externa.
         IOSurfaceRef best = NULL;
+        id screen = nil;
         for (id port in Call(Call(FindDevice(udid, developerDir, deviceSet), @"io"), @"ioPorts")) {
-            id candidate = Call(Call(port, @"descriptor"), @"framebufferSurface");
+            id descriptor = Call(port, @"descriptor");
+            id candidate = Call(descriptor, @"framebufferSurface");
             if (!candidate || CFGetTypeID((__bridge CFTypeRef)candidate) != IOSurfaceGetTypeID()) continue;
             IOSurfaceRef surface = (__bridge IOSurfaceRef)candidate;
             if (!best || IOSurfaceGetWidth(surface) * IOSurfaceGetHeight(surface)
@@ -51,8 +62,10 @@ IOSurfaceRef CuyCopySimulatorSurface(NSString *udid, NSString *developerDir, NSS
                 CFRetain(surface);
                 if (best) CFRelease(best);
                 best = surface;
+                screen = descriptor;
             }
         }
+        if (orientation) *orientation = Orientation(screen);
         return best;
     } @catch (NSException *exception) {
         NSLog(@"CuySim: CoreSimulator: %@", exception.reason);
@@ -69,6 +82,165 @@ BOOL CuySetSimulatorKeyboard(NSString *udid, NSString *developerDir, NSString *d
     } @catch (NSException *exception) {
         NSLog(@"CuySim: CoreSimulator: %@", exception.reason);
         return NO;
+    }
+}
+
+BOOL CuyRotateSimulator(NSString *udid, NSString *developerDir, NSString *deviceSet, uint32_t orientation) {
+    SEL lookup = NSSelectorFromString(@"lookup:error:");
+    mach_port_t port = MACH_PORT_NULL;
+    @try {
+        id device = FindDevice(udid, developerDir, deviceSet);
+        if (![device respondsToSelector:lookup]) return NO;
+        port = ((mach_port_t (*)(id, SEL, NSString *, NSError **))objc_msgSend)(device, lookup, @"PurpleWorkspacePort", NULL);
+    } @catch (NSException *exception) {
+        NSLog(@"CuySim: CoreSimulator: %@", exception.reason);
+        return NO;
+    }
+    if (!MACH_PORT_VALID(port)) return NO;
+    // Un GSEvent de tipo 50, «el dispositivo giró», igual que lo manda Simulator.app.
+    struct { mach_msg_header_t header; uint32_t type; uint8_t record[44]; uint32_t size; uint32_t orientation; uint8_t rest[28]; } event = {0};
+    _Static_assert(offsetof(typeof(event), type) == 0x18 && offsetof(typeof(event), size) == 0x48, "GSEvent");
+    event.header.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
+    event.header.msgh_size = 108;
+    event.header.msgh_remote_port = port;
+    event.header.msgh_id = 0x7B;
+    event.type = 50 | 0x20000;
+    event.size = sizeof(event.orientation);
+    event.orientation = orientation;
+    kern_return_t sent = mach_msg(&event.header, MACH_SEND_MSG | MACH_SEND_TIMEOUT, event.header.msgh_size, 0, MACH_PORT_NULL, 1000, MACH_PORT_NULL);
+    mach_port_deallocate(mach_task_self(), port);
+    return sent == KERN_SUCCESS;
+}
+
+BOOL CuySimulateMemoryWarning(NSString *udid, NSString *developerDir, NSString *deviceSet) {
+    SEL selector = NSSelectorFromString(@"simulateMemoryWarning");
+    @try {
+        id device = FindDevice(udid, developerDir, deviceSet);
+        if (![device respondsToSelector:selector]) return NO;
+        ((void (*)(id, SEL))objc_msgSend)(device, selector);
+        return YES;
+    } @catch (NSException *exception) {
+        NSLog(@"CuySim: CoreSimulator: %@", exception.reason);
+        return NO;
+    }
+}
+
+/// Lleva las preguntas del traductor de macOS al simulador. Hay uno para todos: cada lectura se distingue por su token.
+@interface CuyAccessibilityBridge : NSObject
+@property (class, readonly) CuyAccessibilityBridge *shared;
+@end
+
+@implementation CuyAccessibilityBridge {
+    NSMutableDictionary<NSString *, id> *_devices;
+}
+
++ (CuyAccessibilityBridge *)shared {
+    static CuyAccessibilityBridge *bridge;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        bridge = [CuyAccessibilityBridge new];
+        bridge->_devices = [NSMutableDictionary new];
+    });
+    return bridge;
+}
+
+- (void)setDevice:(id)device forToken:(NSString *)token { @synchronized (self) { _devices[token] = device; } }
+
+- (id)accessibilityTranslationDelegateBridgeCallbackWithToken:(NSString *)token {
+    id device;
+    @synchronized (self) { device = _devices[token]; }
+    SEL send = NSSelectorFromString(@"sendAccessibilityRequestAsync:completionQueue:completionHandler:");
+    return [^id(id request) {
+        __block id answer = nil;
+        if ([device respondsToSelector:send]) {
+            dispatch_semaphore_t done = dispatch_semaphore_create(0);
+            ((void (*)(id, SEL, id, dispatch_queue_t, void (^)(id)))objc_msgSend)(
+                device, send, request, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(id response) {
+                    @synchronized (done) { answer = response; }
+                    dispatch_semaphore_signal(done);
+                });
+            // Una app bloqueada no contesta: se sigue sin su respuesta.
+            dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC));
+            @synchronized (done) { if (answer) return answer; }
+        }
+        return Call(NSClassFromString(@"AXPTranslatorResponse"), @"emptyResponse");
+    } copy];
+}
+
+- (CGRect)accessibilityTranslationConvertPlatformFrameToSystem:(CGRect)rect withToken:(NSString *)token { return rect; }
+- (id)accessibilityTranslationRootParentWithToken:(NSString *)token { return nil; }
+
+@end
+
+static void ReadElement(id element, NSUInteger depth, NSString *token, NSDate *limit, NSMutableArray *found) {
+    // Un árbol enorme o que se contiene a sí mismo no debe colgar la lectura.
+    if (depth > 60 || found.count >= 3000 || limit.timeIntervalSinceNow < 0) return;
+    SEL setToken = NSSelectorFromString(@"setBridgeDelegateToken:");
+    id translation = Call(element, @"translation");
+    if ([translation respondsToSelector:setToken]) ((void (*)(id, SEL, id))objc_msgSend)(translation, setToken, token);
+
+    NSMutableDictionary *entry = [NSMutableDictionary new];
+    entry[@"depth"] = @(depth);
+    if ([element respondsToSelector:@selector(accessibilityFrame)]) entry[@"frame"] = [NSValue valueWithRect:[element accessibilityFrame]];
+    for (NSArray<NSString *> *pair in @[@[@"role", @"accessibilityRole"], @[@"subrole", @"accessibilitySubrole"],
+                                        @[@"label", @"accessibilityLabel"], @[@"value", @"accessibilityValue"],
+                                        @[@"identifier", @"accessibilityIdentifier"], @[@"hint", @"accessibilityHelp"]]) {
+        id value = Call(element, pair[1]);
+        if ([value isKindOfClass:NSAttributedString.class]) value = [value string];
+        if ([value isKindOfClass:NSNumber.class]) value = [value stringValue];
+        if ([value isKindOfClass:NSString.class]) entry[pair[0]] = value;
+    }
+    for (NSArray<NSString *> *pair in @[@[@"enabled", @"isAccessibilityEnabled"], @[@"selected", @"isAccessibilitySelected"]]) {
+        SEL selector = NSSelectorFromString(pair[1]);
+        if ([element respondsToSelector:selector]) entry[pair[0]] = @(((BOOL (*)(id, SEL))objc_msgSend)(element, selector));
+    }
+    [found addObject:entry];
+    id children = Call(element, @"accessibilityChildren");
+    if (![children isKindOfClass:NSArray.class]) return;
+    for (id child in children) ReadElement(child, depth + 1, token, limit, found);
+}
+
+NSArray<NSDictionary<NSString *, id> *> *CuyReadSimulatorElements(NSString *udid, NSString *developerDir, NSString *deviceSet) {
+    static dispatch_once_t once;
+    static id translator;
+    // El traductor es uno para todo el proceso y no admite dos lecturas a la vez.
+    static NSObject *turn;
+    dispatch_once(&once, ^{
+        turn = [NSObject new];
+        dlopen("/System/Library/PrivateFrameworks/AccessibilityPlatformTranslation.framework/AccessibilityPlatformTranslation", RTLD_NOW);
+        translator = Call(NSClassFromString(@"AXPTranslator"), @"sharedInstance");
+        SEL delegate = NSSelectorFromString(@"setBridgeTokenDelegate:"), tokens = NSSelectorFromString(@"setSupportsDelegateTokens:");
+        SEL enable = NSSelectorFromString(@"setAccessibilityEnabled:");
+        for (NSString *name in @[@"setBridgeTokenDelegate:", @"setSupportsDelegateTokens:", @"setAccessibilityEnabled:",
+                                 @"frontmostApplicationWithDisplayId:bridgeDelegateToken:", @"macPlatformElementFromTranslation:"]) {
+            if (![translator respondsToSelector:NSSelectorFromString(name)]) { translator = nil; return; }
+        }
+        ((void (*)(id, SEL, id))objc_msgSend)(translator, delegate, CuyAccessibilityBridge.shared);
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(translator, tokens, YES);
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(translator, enable, YES);
+    });
+    if (!translator) return nil;
+    @synchronized (turn) {
+        NSString *token = NSUUID.UUID.UUIDString;
+        @try {
+            id device = FindDevice(udid, developerDir, deviceSet);
+            if (![device respondsToSelector:NSSelectorFromString(@"sendAccessibilityRequestAsync:completionQueue:completionHandler:")]) return nil;
+            [CuyAccessibilityBridge.shared setDevice:device forToken:token];
+            id app = ((id (*)(id, SEL, uint32_t, id))objc_msgSend)(
+                translator, NSSelectorFromString(@"frontmostApplicationWithDisplayId:bridgeDelegateToken:"), 0, token);
+            if (!app) return nil;
+            ((void (*)(id, SEL, id))objc_msgSend)(app, NSSelectorFromString(@"setBridgeDelegateToken:"), token);
+            id root = ((id (*)(id, SEL, id))objc_msgSend)(translator, NSSelectorFromString(@"macPlatformElementFromTranslation:"), app);
+            if (!root) return nil;
+            NSMutableArray *found = [NSMutableArray new];
+            ReadElement(root, 0, token, [NSDate dateWithTimeIntervalSinceNow:15], found);
+            return found;
+        } @catch (NSException *exception) {
+            NSLog(@"CuySim: accesibilidad: %@", exception.reason);
+            return nil;
+        } @finally {
+            [CuyAccessibilityBridge.shared setDevice:nil forToken:token];
+        }
     }
 }
 

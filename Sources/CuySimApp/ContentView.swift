@@ -16,6 +16,7 @@ struct ContentView: View {
                     Text(L("Captura", "Capture")).tag(PanelTab.capture)
                     Text(L("Comparar", "Compare")).tag(PanelTab.compare)
                     Text(L("Medir", "Measure")).tag(PanelTab.measure)
+                    Text(L("Revisar", "Review")).tag(PanelTab.review)
                     Text(L("Ubicación", "Location")).tag(PanelTab.location)
                     Text("App").tag(PanelTab.app)
                 }
@@ -28,6 +29,7 @@ struct ContentView: View {
                     case .capture: CapturePanel()
                     case .compare: ComparePanel()
                     case .measure: MeasurePanel()
+                    case .review: ReviewPanel()
                     case .location: LocationPanel()
                     case .app: AppPanel()
                     }
@@ -35,7 +37,7 @@ struct ContentView: View {
                 .frame(maxHeight: .infinity, alignment: .top)
                 .disabled(!model.hasScreen && !model.isRecording)
             }
-            .frame(width: 400)
+            .frame(width: 420)
         }
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -48,8 +50,17 @@ struct ContentView: View {
                 .frame(minWidth: 260)
                 .disabled(model.isRecording || model.isSavingVideo)
             }
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button { model.turn(left: true) } label: { Label(GlobalAction.turnLeft.label, systemImage: "rotate.left") }
+                    .help(GlobalAction.turnLeft.label)
+                    .disabled(!model.hasScreen)
+                Button { model.turn(left: false) } label: { Label(GlobalAction.turnRight.label, systemImage: "rotate.right") }
+                    .help(GlobalAction.turnRight.label)
+                    .disabled(!model.hasScreen)
+                Menu { PhoneCommands(model: model) } label: { Label(L("Más acciones", "More Actions"), systemImage: "ellipsis.circle") }
+                    .help(L("Agitar, avisar de poca memoria, apagar…", "Shake, memory warning, shut down…"))
+            }
         }
-        .task { await model.runLoop() }
         .alert(L("No se pudo completar", "Couldn’t Complete"), isPresented: Binding(
             get: { model.error != nil }, set: { if !$0 { model.error = nil } }
         )) {
@@ -70,7 +81,7 @@ struct ScreenView: View {
                         if design != nil, model.compareMode == .difference, let comparison = model.comparison {
                             picture(comparison.image)
                         } else {
-                            picture(live)
+                            picture(model.showsLook ? model.styled ?? live : live)
                         }
                         if let design, model.compareMode != .difference { compared(design) }
                     }
@@ -87,10 +98,12 @@ struct ScreenView: View {
                         }
                     }
                     .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
+                    .overlay { if model.tab == .review { ReviewOverlay() } }
                 }
                 .padding(28)
                 .accessibilityElement()
                 .accessibilityLabel(L("Pantalla de \(model.selected?.name ?? "")", "Screen of \(model.selected?.name ?? "")"))
+                .overlay(alignment: .bottom) { if model.showsLook { LookBadge() } }
         } else if !model.loaded || model.booting {
             ProgressView(model.booting ? L("Encendiendo…", "Booting…") : L("Buscando simuladores…", "Looking for simulators…"))
         } else if model.devices.isEmpty {
